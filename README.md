@@ -1,3 +1,5 @@
+**中文** | [English](README_EN.md)
+
 # Qwen4-35B-A3B 本地 8GB 显存部署与长上下文调优
 
 本项目用于在 **8 GB 显存笔记本 GPU（RTX 5050 Laptop GDDR7）** 上本地运行 `Qwen4-35B-A3B`（32K / 64K / 128K 一键切档），集成 `llama.cpp` PR `#33682`（Q8 CUDA 稀疏解码）、Clang Zen 4 CPU MoE 混合推理、汉化 WebUI 与免密钥联网搜索 MCP。

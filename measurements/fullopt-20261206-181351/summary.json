@@ -1,0 +1,36 @@
+{
+  "state": "done",
+  "error": null,
+  "cases": [
+    {
+      "name": "32k-pr33682-mtp2",
+      "context": 32768,
+      "batch": 1024,
+      "ubatch": 512,
+      "cpuMoeLayers": 35,
+      "mtp": 2,
+      "peakMiB": 7472.0,
+      "error": null,
+      "results": [
+        {
+          "task": "约24K实填",
+          "seconds": 61.65,
+          "ttft": 55.967,
+          "prefill": 439.5554034365933,
+          "decode": 27.985010594702594,
+          "output": 160,
+          "finish": "length",
+          "prompt": 24592,
+          "cached": 0,
+          "draft": 149,
+          "accepted": 83,
+          "needleHits": 2,
+          "answer": "**开头标签：北斗-7349。**\n\n**末尾标签：橙塔-5182。**\n\n---\n\n**材料概括与维护建议**\n\n本材料为某社区能源站的巡检维护记录，共498条，覆盖站点0至站点16共17个站点，按固定顺序循环巡检。每条记录包含站点编号、直流电压、环境温度三项核心数据，并统一注明负载峰值通常出现在傍晚，要求值班员核对逆变器与电池状态，遇报警须记录编号并安排复查。直流电压在329伏至428伏之间周期性波动，环境温度在18至34摄氏度之间随站点位置交替变化，整体数据呈现稳定的规律性循环。\n\n**维护建议一：重点关注傍晚负载峰值",
+          "PSComputerName": "localhost",
+          "RunspaceId": "227a249a-8612-46c2-a322-eb97e898a9a5",
+          "PSShowComputerName": false
+        }
+      ]
+    }
+  ]
+}

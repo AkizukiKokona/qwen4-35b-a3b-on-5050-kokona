@@ -1,0 +1,16 @@
+{
+  "totalSec": 2.64,
+  "answer": "海水之所以咸，是因为岩石和土壤中的矿物质（主要是氯化钠）被雨水冲刷后随河流汇入海洋。海水蒸发时，盐分留在海中，经亿万年不断积累，使海水变得咸苦。",
+  "finish": "stop",
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 42,
+    "prompt_ms": 857.75,
+    "prompt_per_token_ms": 20.422619047619047,
+    "prompt_per_second": 48.96531623433402,
+    "predicted_n": 46,
+    "predicted_ms": 1767.117,
+    "predicted_per_token_ms": 39.26926666666667,
+    "predicted_per_second": 25.465206887829158
+  }
+}

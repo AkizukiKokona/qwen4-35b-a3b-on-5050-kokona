@@ -1,0 +1,66 @@
+{
+  "state": "done",
+  "error": null,
+  "cases": [
+    {
+      "name": "128k-zen4-pr33682-ncmoe38-mtp2",
+      "context": 131072,
+      "batch": 1024,
+      "ubatch": 512,
+      "cpuMoeLayers": 38,
+      "mtp": 2,
+      "peakMiB": 7745.0,
+      "error": null,
+      "results": [
+        {
+          "task": "约96K实填",
+          "seconds": 260.13,
+          "ttft": 254.278,
+          "prefill": 386.6837704578202,
+          "decode": 27.146257376227155,
+          "output": 160,
+          "finish": "length",
+          "prompt": 98299,
+          "cached": 0,
+          "draft": 149,
+          "accepted": 83,
+          "needleHits": 2,
+          "answer": "北斗-7349\n橙塔-5182\n\n材料概括：这是一份社区能源站的巡检记录，共1970条，覆盖站点0至站点16共17个站点循环巡检。每条记录格式统一，包含站点编号、直流电压、环境温度三项数据，并附有相同的值班员操作说明。直流电压在329至428伏之间循环波动，环境温度在18至34摄氏度之间按站点固定分布。所有记录均提到负载峰值通常出现在傍晚，且要求如有报警需记录编号并安排复查。整体呈现为高度模板化的批量巡检数据。\n\n三个维护建议：\n\n一、重点关注傍晚负载高峰时段的电压稳定性。记录显示傍晚为负载峰值时段，建议在该时段",
+          "PSComputerName": "localhost",
+          "RunspaceId": "f3ab6598-35ae-4e2f-afc1-ba603bdb6cc2",
+          "PSShowComputerName": false
+        }
+      ]
+    },
+    {
+      "name": "128k-zen4-pr33682-ncmoe37-mtp2",
+      "context": 131072,
+      "batch": 1024,
+      "ubatch": 512,
+      "cpuMoeLayers": 37,
+      "mtp": 2,
+      "peakMiB": 7781.0,
+      "error": null,
+      "results": [
+        {
+          "task": "约96K实填",
+          "seconds": 309.84,
+          "ttft": 303.659,
+          "prefill": 323.8238180085567,
+          "decode": 25.703250636761663,
+          "output": 160,
+          "finish": "length",
+          "prompt": 98299,
+          "cached": 0,
+          "draft": 139,
+          "accepted": 89,
+          "needleHits": 2,
+          "answer": "开头标签：北斗-7349\n末尾标签：橙塔-5182\n\n**材料概括**\n\n本材料为某社区能源站的巡检维护记录，共1970条，覆盖站点0至站点16共17个站点。每条记录包含站点编号、直流电压、环境温度三项数据，并附有统一的巡检说明：值班员需核对逆变器与电池状态，关注傍晚负载峰值，遇报警须记录编号并安排复查。直流电压在329伏至428伏之间循环波动，环境温度在18至34摄氏度之间按站点规律分布，整体呈现周期性重复特征，未见明显异常报警或突发故障记录。\n\n**三个维护建议**\n\n1. **关注电压波动范围**：",
+          "PSComputerName": "localhost",
+          "RunspaceId": "3828c35b-88df-40c8-8a2a-000b4dc2cc03",
+          "PSShowComputerName": false
+        }
+      ]
+    }
+  ]
+}

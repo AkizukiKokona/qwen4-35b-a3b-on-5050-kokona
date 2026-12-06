@@ -1,0 +1,16 @@
+{
+  "state": "running",
+  "error": null,
+  "originalContext": 32768,
+  "restoredContext": null,
+  "url": "http://192.168.124.9:18240",
+  "pid": null,
+  "verify": {
+    "healthOk": false,
+    "propsAliasOk": false,
+    "propsContextOk": false,
+    "toolsWebSearchOk": false,
+    "toolsWebFetchOk": false
+  },
+  "cases": []
+}

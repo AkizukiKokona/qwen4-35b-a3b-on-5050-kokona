@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "web": {
+      "command": "python",
+      "args": ["-I", "-u", "qwen-web-mcp.py"]
+    }
+  }
+}

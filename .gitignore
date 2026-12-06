@@ -1,0 +1,27 @@
+# Model weights & archives
+*.gguf
+*.zip
+*.zip.partial
+*.7z
+*.tar.gz
+
+# Local build & runtime binaries
+runtime-*/
+src-*/
+build*/
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+
+# Local logs, raw telemetry, and secrets
+*.log
+*.gpu.csv
+*.jsonl
+*.tmp
+lan-api-key.txt
+qwen-web-mcp.json
+HANDOFF.md
+__pycache__/
+.DS_Store

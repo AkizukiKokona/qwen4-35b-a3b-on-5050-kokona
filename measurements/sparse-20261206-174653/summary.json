@@ -1,0 +1,71 @@
+{
+  "state": "done",
+  "error": null,
+  "originalContext": 32768,
+  "restoredContext": null,
+  "url": "http://192.168.124.9:18240",
+  "pid": null,
+  "verify": {
+    "healthOk": false,
+    "propsAliasOk": false,
+    "propsContextOk": false,
+    "toolsWebSearchOk": false,
+    "toolsWebFetchOk": false
+  },
+  "cases": [
+    {
+      "name": "128k-pr33682-mtp1",
+      "context": 131072,
+      "batch": 1024,
+      "ubatch": 512,
+      "cpuMoeLayers": 38,
+      "mtp": 1,
+      "peakMiB": 7730.0,
+      "error": null,
+      "results": [
+        {
+          "task": "约96K实填",
+          "seconds": 298.82,
+          "ttft": 292.306,
+          "prefill": 336.3646679588083,
+          "decode": 24.401091327299664,
+          "output": 160,
+          "finish": "length",
+          "prompt": 98299,
+          "cached": 0,
+          "draft": 86,
+          "accepted": 73,
+          "needleHits": 2,
+          "answer": "北斗-7349\n橙塔-5182\n\n**材料概括**\n\n本材料是一份社区能源站的巡检记录汇编，共1970条，覆盖站点0至站点16共17个站点。每条记录格式统一，包含站点编号、直流电压、环境温度三项核心数据，并附有固定说明：值班员需核对逆变器与电池状态，负载峰值通常出现在傍晚，如有报警须记录编号并安排复查。直流电压在329伏至428伏之间循环波动，环境温度在18至34摄氏度之间按站点规律分布，整体呈现周期性重复特征，未见异常报警或突发故障记录。\n\n**三个维护建议**\n\n1. **重点监控傍晚负载高峰时段的电压稳定性。**"
+        }
+      ]
+    },
+    {
+      "name": "128k-pr33682-mtp2",
+      "context": 131072,
+      "batch": 1024,
+      "ubatch": 512,
+      "cpuMoeLayers": 38,
+      "mtp": 2,
+      "peakMiB": 7685.0,
+      "error": null,
+      "results": [
+        {
+          "task": "约96K实填",
+          "seconds": 254.98,
+          "ttft": 248.991,
+          "prefill": 394.9183304601895,
+          "decode": 26.571965740547316,
+          "output": 160,
+          "finish": "length",
+          "prompt": 98299,
+          "cached": 0,
+          "draft": 149,
+          "accepted": 83,
+          "needleHits": 2,
+          "answer": "北斗-7349\n橙塔-5182\n\n材料概括：这是一份社区能源站的巡检记录，共1970条，覆盖站点0至站点16共17个站点循环巡检。每条记录格式统一，包含站点编号、直流电压、环境温度三项数据，并附有相同的值班员操作说明。直流电压在329至428伏之间循环波动，环境温度在18至34摄氏度之间按站点固定分布。所有记录均提到负载峰值通常出现在傍晚，且要求如有报警需记录编号并安排复查。整体呈现为高度模板化的批量巡检数据。\n\n三个维护建议：\n\n一、重点关注傍晚负载高峰时段的电压稳定性。记录显示傍晚为负载峰值时段，建议在该时段"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+{
+  "directory": "D:\\q4-35b-a3b-on-5050-explore\\measurements\\compare-20261206-104713",
+  "selected": "static35-mtp1",
+  "cases": [
+    {
+      "name": "static35",
+      "args": {
+        "CpuMoeLayers": 35,
+        "Profile": "Static"
+      },
+      "peakMiB": 6310.0,
+      "peakWorkingSetMiB": 18052.0,
+      "score": 26.023120918099437,
+      "error": null,
+      "results": [
+        {
+          "task": "zh-smoke",
+          "seconds": 7.38,
+          "prefill": 71.86730420950757,
+          "decode": 28.29466987675375,
+          "output": 192,
+          "finish": "length",
+          "prompt": 45,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "code",
+          "seconds": 17.57,
+          "prefill": 13.791524890194056,
+          "decode": 23.751571959445123,
+          "output": 320,
+          "finish": "length",
+          "prompt": 57,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "zh-long",
+          "seconds": 22.9,
+          "prefill": 162.7887847676804,
+          "decode": 26.912613646736766,
+          "output": 320,
+          "finish": "length",
+          "prompt": 1797,
+          "draft": null,
+          "accepted": null
+        }
+      ]
+    },
+    {
+      "name": "static32",
+      "args": {
+        "CpuMoeLayers": 32,
+        "Profile": "Static"
+      },
+      "peakMiB": 7482.0,
+      "peakWorkingSetMiB": 18144.0,
+      "score": 27.407776627946102,
+      "error": null,
+      "results": [
+        {
+          "task": "zh-smoke",
+          "seconds": 7.05,
+          "prefill": 76.95622729791295,
+          "decode": 29.56343779752079,
+          "output": 192,
+          "finish": "length",
+          "prompt": 45,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "code",
+          "seconds": 15.53,
+          "prefill": 19.68310885380768,
+          "decode": 25.252115458371414,
+          "output": 320,
+          "finish": "length",
+          "prompt": 57,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "zh-long",
+          "seconds": 21.22,
+          "prefill": 182.94459558045764,
+          "decode": 28.00512309392875,
+          "output": 320,
+          "finish": "length",
+          "prompt": 1797,
+          "draft": null,
+          "accepted": null
+        }
+      ]
+    },
+    {
+      "name": "cache1024",
+      "args": {
+        "Profile": "Cache",
+        "ExpertCacheMiB": 1024
+      },
+      "peakMiB": 5178.0,
+      "peakWorkingSetMiB": 17988.0,
+      "score": 25.508423408221493,
+      "error": null,
+      "results": [
+        {
+          "task": "zh-smoke",
+          "seconds": 6.83,
+          "prefill": 58.16470953190335,
+          "decode": 31.557948158387195,
+          "output": 192,
+          "finish": "length",
+          "prompt": 45,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "code",
+          "seconds": 19.34,
+          "prefill": 19.349497065835475,
+          "decode": 19.45889865805579,
+          "output": 320,
+          "finish": "length",
+          "prompt": 57,
+          "draft": null,
+          "accepted": null
+        },
+        {
+          "task": "zh-long",
+          "seconds": 24.19,
+          "prefill": 151.57209872277943,
+          "decode": 25.864823620956933,
+          "output": 320,
+          "finish": "length",
+          "prompt": 1797,
+          "draft": null,
+          "accepted": null
+        }
+      ]
+    },
+    {
+      "name": "static35-mtp1",
+      "args": {
+        "CpuMoeLayers": 35,
+        "Profile": "Static",
+        "Mtp": 1
+      },
+      "peakMiB": 6887.0,
+      "peakWorkingSetMiB": 18616.0,
+      "score": 32.58638478941151,
+      "error": null,
+      "results": [
+        {
+          "task": "zh-smoke",
+          "seconds": 6.25,
+          "prefill": 71.90336188163108,
+          "decode": 33.95040113021063,
+          "output": 192,
+          "finish": "length",
+          "prompt": 45,
+          "draft": 106,
+          "accepted": 85
+        },
+        {
+          "task": "code",
+          "seconds": 12.96,
+          "prefill": 20.81641238992865,
+          "decode": 31.22236844861239,
+          "output": 320,
+          "finish": "length",
+          "prompt": 57,
+          "draft": 166,
+          "accepted": 152
+        },
+        {
+          "task": "zh-long",
+          "seconds": 21.75,
+          "prefill": 164.19219495908948,
+          "decode": 29.540425980350893,
+          "output": 320,
+          "finish": "length",
+          "prompt": 1797,
+          "draft": 190,
+          "accepted": 128
+        }
+      ]
+    }
+  ],
+  "url": "http://127.0.0.1:18240",
+  "state": "done"
+}

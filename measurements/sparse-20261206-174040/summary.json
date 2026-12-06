@@ -1,0 +1,16 @@
+{
+  "state": "failed",
+  "error": "未找到唯一的现行 Qwen4 服务，未改动任何服务。",
+  "originalContext": null,
+  "restoredContext": null,
+  "url": null,
+  "pid": null,
+  "verify": {
+    "healthOk": false,
+    "propsAliasOk": false,
+    "propsContextOk": false,
+    "toolsWebSearchOk": false,
+    "toolsWebFetchOk": false
+  },
+  "cases": []
+}

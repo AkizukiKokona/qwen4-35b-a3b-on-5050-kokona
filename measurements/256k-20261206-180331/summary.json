@@ -1,0 +1,30 @@
+{
+  "state": "done",
+  "error": null,
+  "cases": [
+    {
+      "name": "256k-pr33682-mtp2-ncmoe38",
+      "context": 262144,
+      "batch": 1024,
+      "ubatch": 512,
+      "profile": "Static",
+      "cpuMoeLayers": 38,
+      "mtp": 2,
+      "peakMiB": 7850.0,
+      "error": "调用“GetResult”并传入“0”个参数时发生异常：“Unable to read data from the transport connection: 远程主机强迫关闭了一个现有的连接。.”",
+      "results": []
+    },
+    {
+      "name": "256k-pr33682-mtp2-cmoe",
+      "context": 262144,
+      "batch": 1024,
+      "ubatch": 512,
+      "profile": "Baseline",
+      "cpuMoeLayers": 40,
+      "mtp": 2,
+      "peakMiB": 798.0,
+      "error": "服务退出：-1",
+      "results": []
+    }
+  ]
+}

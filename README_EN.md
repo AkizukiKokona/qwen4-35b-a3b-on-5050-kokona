@@ -6,18 +6,20 @@ Run `Qwen4-35B-A3B` locally on an **8 GB VRAM laptop GPU (RTX 5050 Laptop GDDR7)
 
 ---
 
-## Benchmark (RTX 5050 Laptop 8GB GDDR7 · Clang Zen 4 + PR #33682 + MTP 2)
+## Benchmark (RTX 5050 Laptop 8GB GDDR7 · beellama v0.5.2 + KVarN5 + PR #33682 + MTP 2)
 
 ![Qwen4-35B-A3B Long-Context Benchmark](qwen4-benchmark-table-en.png)
 
-| Context / Fill | Prompt | Cold TTFT | Warm Cache TTFT | Prefill | Decode | Draft Accepted | Needles | Peak VRAM |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **32K** (~24K fill) | 24,592 | 56.69 s | **0.75 s** | 433.9 tok/s | **30.62 tok/s** | 83 / 149 | 2/2 | 7315 MiB |
-| **64K** (~48K fill) | 49,148 | 118.62 s | **0.79 s** | 414.5 tok/s | **26.74 tok/s** | 83 / 149 | 2/2 | 7766 MiB |
-| **128K** (~96K fill) | 98,299 | 254.28 s | **0.84 s** | 386.7 tok/s | **27.15 tok/s** | 83 / 149 | 2/2 | 7745 MiB |
+| Context / Fill | Prompt | Cold TTFT | Warm Cache TTFT | Prefill | Decode | Draft Accepted | Needles | Image TTFT | Image Speed | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **32K-Vision** (~24K fill) | 24,466 | 57.09 s | **1.73 s** | 428.9 tok/s | **32.88 tok/s** | 66 / 80 | 2/2 | 3.45 s | 125.8 tok/s | 7736 MiB |
+| **64K-Vision** (~48K fill) | 48,966 | 83.65 s | **2.26 s** | 586.0 tok/s | **29.35 tok/s** | 53 / 68 | 2/2 | 3.38 s | 128.3 tok/s | 7648 MiB |
+| **128K-Vision** (~96K fill) | 97,966 | 216.24 s | **2.62 s** | 453.4 tok/s | **26.20 tok/s** | 66 / 86 | 2/2 | 3.50 s | 124.2 tok/s | 7520 MiB |
 
 > [!NOTE]
-> 8 GB VRAM is an extreme low-VRAM demonstration—you do not need such tight hardware. With 12 GB / 16 GB+ VRAM or higher memory bandwidth, offloading fewer MoE layers to CPU yields even higher throughput and productivity.
+> - **Cold Fill vs. Warm Append**: Cold TTFT ingests `24,466` / `48,966` / `97,966` tokens; warm cache follow-ups re-evaluate ~`150–180` tokens per turn due to `KVarN`'s 128-token exact suffix checkpoint boundary.
+> - **Vision Test Conditions**: Tested with a `640×640` JPEG image (51.8 KB, 432 tokens including prompt) + GPU-offloaded `mmproj-BF16.gguf`; all three presets accurately described the scene.
+> - 8 GB VRAM is an extreme low-VRAM demonstration—you do not need such tight hardware. With 12 GB / 16 GB+ VRAM or higher memory bandwidth, offloading fewer MoE layers to CPU yields even higher throughput and productivity.
 
 ---
 

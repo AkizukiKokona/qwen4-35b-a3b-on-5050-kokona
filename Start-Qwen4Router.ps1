@@ -5,7 +5,7 @@ param(
     [switch]$NoChineseUI,
     [switch]$Lan,
     [string]$LanInterface = 'WLAN',
-    [string]$Runtime = 'runtime-b13023-zen4-pr33682\llama-server.exe'
+    [string]$Runtime = 'runtime-beellama\llama-server.exe'
 )
 $ErrorActionPreference = 'Stop'
 $exe = if ([IO.Path]::IsPathRooted($Runtime)) { $Runtime } else { Join-Path $PSScriptRoot $Runtime }

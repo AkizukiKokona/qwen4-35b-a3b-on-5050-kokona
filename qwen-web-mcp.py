@@ -9,8 +9,8 @@ import socket
 import ssl
 import sys
 import time
-from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import urlopen
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 
@@ -77,11 +77,38 @@ def plain(s):
     return " ".join(re.sub(r"<[^>]*>", "", html.unescape(s or "")).split())
 
 
-def search(query):
-    if not isinstance(query, str) or not query.strip() or len(query) > 300:
-        raise ValueError("query must be 1–300 characters")
-    params = {"format": "rss", "q": query.strip()}
-    if re.search(r"[\u3400-\u9fff]", query):
+def _search_ddg(q):
+    req = Request(
+        "https://html.duckduckgo.com/html/?" + urlencode({"q": q}),
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+    )
+    with urlopen(req, timeout=8) as response:
+        body = response.read(524288).decode("utf-8", "replace")
+    links = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', body, re.S)
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>', body, re.S)
+    results, seen = [], set()
+    for idx, (raw_href, raw_title) in enumerate(links):
+        href = html.unescape(raw_href)
+        if href.startswith("//"):
+            href = "https:" + href
+        qs = parse_qs(urlsplit(href).query)
+        link = (qs.get("uddg") or [href])[0].strip()
+        if not link.startswith(("http://", "https://")) or link in seen or len(link) > 2048:
+            continue
+        seen.add(link)
+        snip = plain(snippets[idx])[:SNIPPET_LIMIT] if idx < len(snippets) else ""
+        results.append({"title": plain(raw_title)[:180], "url": link, "snippet": snip})
+        if len(results) == SEARCH_LIMIT:
+            break
+    return results
+
+
+def _search_bing_rss(q):
+    params = {"format": "rss", "q": q}
+    if re.search(r"[\u3400-\u9fff]", q):
         params.update(setlang="zh-CN", mkt="zh-CN")
     with urlopen("https://www.bing.com/search?" + urlencode(params), timeout=8) as response:
         root = ElementTree.fromstring(response.read(131073))
@@ -95,8 +122,43 @@ def search(query):
                         "snippet": plain(item.findtext("description"))[:SNIPPET_LIMIT]})
         if len(results) == SEARCH_LIMIT:
             break
-    return {"source": "Bing public RSS (no API key)", "results": results,
+    return results
+
+
+def search(query):
+    if not isinstance(query, str) or not query.strip() or len(query) > 300:
+        raise ValueError("query must be 1–300 characters")
+    q = query.strip()
+    source, results = "DuckDuckGo", []
+    try:
+        results = _search_ddg(q)
+    except Exception:
+        results = []
+    if not results:
+        source = "Bing public RSS"
+        results = _search_bing_rss(q)
+    return {"source": source, "results": results,
             "notice": "Verify snippets before citing. Keep the summary brief and include source links."}
+
+
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_ip_literal(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _allowed_ip(ip, is_literal_host):
+    addr = ipaddress.ip_address(ip)
+    if addr.is_global and not addr.is_multicast:
+        return True
+    if not is_literal_host and addr in _FAKE_IP_NET:
+        return True
+    return False
 
 
 def public_target(url):
@@ -111,8 +173,9 @@ def public_target(url):
         raise ValueError("Only default HTTP(S) ports are permitted")
     if not host or "." not in host:
         raise ValueError("A public hostname or IPv4 address is required")
+    is_lit = _is_ip_literal(host)
     ips = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)))
-    if not ips or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in ips):
+    if not ips or any(not _allowed_ip(ip, is_lit) for ip in ips):
         raise ValueError("Non-public destinations are blocked")
     return u, host, port, ips
 

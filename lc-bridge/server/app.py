@@ -778,10 +778,6 @@ class AppServer:
 
             if path.startswith("/api/conversations/"):
                 rest = path[len("/api/conversations/"):]
-                if rest.endswith("/context") and method == "GET":
-                    cid = rest[:-len("/context")]
-                    await self._send_json(writer, 200, self._conv_context(cid))
-                    return
                 if rest.endswith("/messages") and method == "GET":
                     cid = rest[:-len("/messages")]
                     rows = self.db.execute(

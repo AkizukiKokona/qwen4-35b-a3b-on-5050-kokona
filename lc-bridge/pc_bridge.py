@@ -657,13 +657,27 @@ class WsClient:
                     if not res_st.get("ok"):
                         raise RuntimeError(res_st.get("error") or "冷启动模型失败")
                 elif st_now.get("active_model") != msg.get("model", "Kokona-Qwen4-32K"):
+                    want = msg.get("model", "Kokona-Qwen4-32K")
+                    have = st_now.get("active_model") or ""
+                    # 以前只要档位名不同就硬切：/models/load 对"同权重不同别名"会失败，
+                    # 直接抛 HTTP 500 让整轮对话挂掉。现在改为：切档失败就退回到当前已加载
+                    # 的档位继续推理，并把差异如实告诉用户，绝不让一条消息白掉。
                     main_loop.call_soon_threadsafe(
                         q.put_nowait,
-                        {"type": "status", "id": req_id, "text": f"正在切换至 {msg.get('model')}…"},
+                        {"type": "status", "id": req_id, "text": f"正在切换至 {want}…"},
                     )
-                    res_sw = self.ctrl.switch_model(msg.get("model", "Kokona-Qwen4-32K"))
+                    res_sw = self.ctrl.switch_model(want)
                     if not res_sw.get("ok"):
-                        raise RuntimeError(res_sw.get("error") or "切换模型失败")
+                        main_loop.call_soon_threadsafe(
+                            q.put_nowait,
+                            {
+                                "type": "status",
+                                "id": req_id,
+                                "text": f"切换到 {want} 未成功（{res_sw.get('error') or '未知原因'}），沿用当前 {have or '已加载'} 继续回答…",
+                            },
+                        )
+                        # 沿用当前已加载档位，而不是让整轮请求失败
+                        msg["model"] = have or want
 
                 messages = list(msg["messages"])
                 mode = str(msg.get("mode") or "chat")
@@ -984,7 +998,19 @@ class WsClient:
                                         last_tps_emit = now_m
                                         dn = pn - speed_samples[0][0]
                                         dm = pms - speed_samples[0][1]
-                                        live_tps = (dn * 1000.0 / dm) if (dn > 0 and dm > 50.0) else (float(round_timings.get("predicted_per_second", 0) or 0) or (pn * 1000.0 / pms))
+                                        # 首 token 时 predicted_ms 常为 0，除零会产生 1000000 tok/s
+                                        # 这种假值；此时退回 predicted_per_second，仍无则跳过本次上报。
+                                        reported = float(round_timings.get("predicted_per_second", 0) or 0)
+                                        if dn > 0 and dm > 50.0:
+                                            live_tps = dn * 1000.0 / dm
+                                        elif reported > 0:
+                                            live_tps = reported
+                                        elif pms > 0:
+                                            live_tps = pn * 1000.0 / pms
+                                        else:
+                                            live_tps = 0.0
+                                        if live_tps <= 0 or live_tps > 10000:
+                                            continue
                                         main_loop.call_soon_threadsafe(
                                             q.put_nowait,
                                             {

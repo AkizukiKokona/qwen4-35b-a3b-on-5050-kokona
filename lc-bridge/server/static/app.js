@@ -19,7 +19,9 @@
     switchSeq: 0,
     attachAbort: null,
     ctxSize: ["32K", "64K", "128K"].includes(localStorage.getItem("lc_ctx_size")) ? localStorage.getItem("lc_ctx_size") : "32K",
-    visionEnabled: localStorage.getItem("lc_vision_enabled") !== null ? localStorage.getItem("lc_vision_enabled") === "true" : true,
+    // 多模态默认关闭：开启会要求 -Vision 档位，若本机加载的是纯文本档，
+    // 每次发消息都会触发一次模型切换（重载权重），默认值不该把用户推进这个坑。
+    visionEnabled: localStorage.getItem("lc_vision_enabled") !== null ? localStorage.getItem("lc_vision_enabled") === "true" : false,
     selectedModel: "Kokona-Qwen4-32K-Vision",
     mode: localStorage.getItem("lc_mode") === "agent" ? "agent" : "chat",
     workspace: localStorage.getItem("lc_workspace") || "",
@@ -1270,6 +1272,34 @@
     }
   }
 
+  // 把 UI 的档位选择对齐到本机实际加载的模型，避免用户一开口就触发一次权重重载。
+  function syncPrefsToActiveModel(st) {
+    const active = (st && st.active_model) || "";
+    if (!active || !active.startsWith("Kokona-Qwen4-")) return;
+    const m = active.match(/Kokona-Qwen4-(32K|64K|128K)(-Vision)?$/);
+    if (!m) return;
+    const ctx = m[1];
+    const vision = Boolean(m[2]);
+    if (ctx === state.ctxSize && vision === state.visionEnabled) return;
+    state.ctxSize = ctx;
+    state.visionEnabled = vision;
+    state.selectedModel = getModelFromPrefs(ctx, vision);
+    localStorage.setItem("lc_ctx_size", ctx);
+    localStorage.setItem("lc_vision_enabled", String(vision));
+    localStorage.setItem("lc_model", state.selectedModel);
+    if ($("attach-btn")) {
+      $("attach-btn").classList.toggle("vision-off", !vision);
+      $("attach-btn").title = vision
+        ? "上传图片（长按设置上下文与多模态）"
+        : "多模态已关闭，点击开启（长按设置）";
+    }
+    document.querySelectorAll("#attach-ctx-seg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ctx === ctx);
+    });
+    if ($("vision-popover-toggle")) $("vision-popover-toggle").checked = vision;
+    if ($("ctx-ring-arc")) updateContextGauge();
+  }
+
   function renderStatus(st) {
     const dot = $("status-dot");
     dot.className = "status-dot";
@@ -1285,6 +1315,7 @@
       dot.classList.add("ok");
       $("ctrl-bridge").textContent = "在线";
       $("ctrl-llama").textContent = st.active_model ? st.active_model.replace("Kokona-Qwen4-", "") + " 运行中" : "运行中";
+      syncPrefsToActiveModel(st);
     }
     syncTopWarning();
 
@@ -2119,11 +2150,19 @@
       function buildProcessBlock(items, startIdx) {
         const hasReasoning = items.some((it) => it.sec.type === "reasoning");
         const key = `g${startIdx}`;
+        // 有工具正在执行时必须展开：否则用户看不到「正在搜索/正在执行」，
+        // 界面像卡住一样，也点不到卡片。用户手动折叠过的除外。
+        const hasRunningTool = isLiveMsg && items.some(
+          (it) => it.sec.type === "tool_call" && it.sec.pending
+        );
+        const userSetKey = m._groupOpen && m._groupOpen[key] !== undefined;
         let openState;
         if (startIdx === 0 && m._thinkOpen !== undefined) {
           openState = Boolean(m._thinkOpen);
+        } else if (userSetKey) {
+          openState = Boolean(m._groupOpen[key]);
         } else {
-          openState = m._groupOpen && m._groupOpen[key] !== undefined ? Boolean(m._groupOpen[key]) : false;
+          openState = Boolean(hasRunningTool);
         }
         const live = isLiveMsg && !m._confirmPausedAt && items.some((it) => it.sec.pending);
 

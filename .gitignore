@@ -25,3 +25,10 @@ qwen-web-mcp.json
 HANDOFF.md
 __pycache__/
 .DS_Store
+
+# lc-bridge 运行时产物（会话库、配置、密钥）
+lc-bridge/server/data.db
+lc-bridge/server/data.db-*
+lc-bridge/server/config.json
+lc-bridge/server/*.log
+lc-bridge/data.db*

@@ -435,8 +435,15 @@
     const clamped = Math.max(0, Math.min(3, idx));
     state.reasoningIdx = clamped;
     localStorage.setItem("lc_reasoning_idx", String(clamped));
-    $("effort-btn-text").textContent = "思考";
-    if ($("effort-dot")) $("effort-dot").classList.toggle("off", clamped === 0);
+    const btn = $("effort-btn");
+    if (btn) {
+      // 纯图标按钮：用 level-N 表达档位，关闭档额外加 off
+      const level = ["off", "low", "high", "xhigh"][clamped] || "low";
+      btn.classList.remove("level-off", "level-low", "level-high", "level-xhigh");
+      btn.classList.add("level-" + level);
+      btn.title = `思考强度：${EFFORT_NAMES[clamped] || "低"}`;
+      btn.setAttribute("aria-label", btn.title);
+    }
     if (effortSlider) effortSlider.setIndex(clamped);
   }
 
@@ -519,7 +526,12 @@
     if ($("perm-wrap") && !$("perm-wrap").contains(e.target)) setPermPopover(false);
   });
 
+  // 上下文档位是 2 的幂（32768/65536/131072），直接除 1000 会显示成
+  // 32.8K / 65.5K / 131.1K 这种别扭数字；对整 K 的最大值改用 32K/64K/128K 口径。
+  const KNOWN_BUDGETS = [32768, 65536, 131072, 262144];
   function fmtTokCount(n) {
+    n = Number(n) || 0;
+    if (KNOWN_BUDGETS.includes(n)) return String(n / 1024) + "K";
     if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 1 : 2).replace(/\.0+$/, "") + "K";
     return String(n);
   }
@@ -1921,7 +1933,7 @@
           ? `运行中${elStr ? " · " + elStr : ""}`
           : sec.error
             ? `失败${elStr ? " · " + elStr : ""}`
-            : `完成${elStr ? " · " + elStr : ""}`;
+            : `完成${elStr ? " · " + elStr : ""}` || "完成";
       st.dataset.toolIdx = String(idx);
       head.append(left, st);
 
@@ -2039,9 +2051,39 @@
       return card;
     }
 
+    // 流式期间 tool_delta 每个参数分片都会要求重绘。若每次全量重建，卡片会被
+    // 反复销毁/插入，导致点不中、状态文字瞬间为空。这里比对结构签名，无实质变化就跳过。
+    function traceSignature(secs) {
+      const parts = [];
+      for (const s of secs) {
+        const type = s.type || "";
+        if (type === "text" || type === "reasoning") {
+          parts.push(type + ":" + (s.content || "").length);
+        } else if (type === "tool_call") {
+          parts.push("tc:" + (s.tool_call_id || "") + ":" + (s.name || "") +
+            ":" + (s.args || "").length + ":" + (s.status || "") +
+            ":" + (s.error ? 1 : 0) + ":" + ((s.result || "").length));
+        } else if (type === "skill") {
+          parts.push("sk:" + (s.skills || []).map((x) => x.id || x.name).join(",") + ":" + (s.reinjected ? 1 : 0));
+        } else if (type === "compaction") {
+          parts.push("cp:" + (s.at || 0) + ":" + (s.dropped || 0) + ":" + ((s.archive || []).length));
+        } else if (type === "tool_confirm") {
+          parts.push("cf:" + (s.confirm_id || "") + ":" + (s.decided || ""));
+        } else {
+          parts.push(type);
+        }
+      }
+      return parts.join("|");
+    }
+
     function renderAgentTrace() {
       if (!traceEl) return;
       const secs = getSections();
+      const sig = traceSignature(secs) + "||live:" + (isLast && state.streaming ? 1 : 0) +
+        "||err:" + (m.error || (m.meta && m.meta.error) || "") +
+        "||hint:" + (m._unfinishedHint ? 1 : 0);
+      if (traceEl.dataset.sig === sig) return;
+      traceEl.dataset.sig = sig;
       traceEl.innerHTML = "";
       const isLiveMsg = isLast && state.streaming;
 
@@ -2951,6 +2993,14 @@
       if (ev.type === "meta") {
         state.currentConvId = ev.conv_id;
         state.currentReqId = ev.req_id;
+        // 用服务端时间校准本轮用户消息与助手开始时间，保证时间戳前后一致
+        const prevUser = [...state.messages].reverse().find((x) => x.role === "user");
+        if (prevUser && ev.user_sent_at) {
+          prevUser.created_at = Number(ev.user_sent_at);
+          prevUser.meta = { ...(prevUser.meta || {}), user_sent_at: Number(ev.user_sent_at) };
+        }
+        if (ev.agent_started_at) assistantMsg.meta = { ...assistantMsg.meta, started_at: Number(ev.agent_started_at) };
+        if (ev.user_sent_at) assistantMsg.meta = { ...assistantMsg.meta, user_sent_at: Number(ev.user_sent_at) };
         if (ev.conv_id) {
           localStorage.setItem("lc_conv_id", ev.conv_id);
           state.runningConvIds.add(ev.conv_id);
@@ -3267,7 +3317,8 @@
         state.pendingImages = [];
         renderAttachmentBar();
       }
-      const uMsg = { role: "user", content: text, meta: images.length ? { images } : {} };
+      const nowSec = Math.floor(Date.now() / 1000);
+      const uMsg = { role: "user", content: text, created_at: nowSec, meta: images.length ? { images, user_sent_at: nowSec } : { user_sent_at: nowSec } };
       state.messages.push(uMsg);
       box.appendChild(buildMessageRow(uMsg, false).row);
     } else if (state.messages.length && state.messages[state.messages.length - 1].role === "assistant") {

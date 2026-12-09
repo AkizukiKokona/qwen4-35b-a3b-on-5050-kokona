@@ -1081,22 +1081,22 @@ html[data-theme="dark"] .msg-error-box {
 .effort-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 500;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
   writing-mode: horizontal-tb;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
-/* 手机上以前会被压成竖排：锁死横排 + 不允许按钮内元素换行/竖写 */
+/* 纯图标按钮：任何情况下都不换行/不竖排 */
 .effort-trigger > * {
   flex-shrink: 0;
   white-space: nowrap;
@@ -1105,36 +1105,29 @@ html[data-theme="dark"] .msg-error-box {
 
 .effort-trigger .effort-brain {
   flex-shrink: 0;
-  color: var(--ink-muted);
-  transition: color 0.15s ease, transform 0.16s ease;
+  transition: color 0.15s ease, opacity 0.15s ease;
 }
 
-.effort-trigger[aria-expanded="true"] .effort-brain {
+/* 档位用图标颜色/浓淡表达，不再显示文字 */
+.effort-trigger.level-off { color: var(--ink-muted); }
+.effort-trigger.level-off .effort-brain { opacity: 0.42; }
+.effort-trigger.level-low { color: var(--ink-muted); }
+.effort-trigger.level-high { color: var(--accent); }
+.effort-trigger.level-xhigh {
   color: var(--accent);
+  background: var(--accent-soft);
 }
 
-.effort-trigger .effort-dot.off + .effort-brain {
-  opacity: 0.5;
+.effort-trigger:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--ink);
 }
 
-.effort-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  transition: opacity 0.15s ease, background 0.15s ease;
-}
-
-.effort-dot.off {
-  background: var(--ink-muted);
-  opacity: 0.4;
-}
-
-.effort-trigger:hover { border-color: var(--ink-muted); }
-
-/* 只有箭头旋转，大脑图标不跟着转 */
-.effort-trigger[aria-expanded="true"] #effort-chevron {
-  transform: rotate(180deg);
+.effort-trigger[aria-expanded="true"] {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--accent);
 }
 
 /* Context gauge ring + popover */

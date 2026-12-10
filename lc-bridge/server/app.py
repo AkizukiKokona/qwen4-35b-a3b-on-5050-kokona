@@ -119,6 +119,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         "rolling_summary TEXT DEFAULT ''",
         "rolling_upto INTEGER DEFAULT 0",
         "rolling_at INTEGER DEFAULT 0",
+        # 进行中任务：服务端重启后凭此告知前端"上一轮没跑完"，避免静默丢失
+        "pending_job_id TEXT DEFAULT ''",
+        "pending_created_at INTEGER DEFAULT 0",
     ):
         try:
             conn.execute(f"ALTER TABLE conversations ADD COLUMN {col_def}")
@@ -804,7 +807,23 @@ class AppServer:
                         }
                         for r in rows
                     ]
-                    await self._send_json(writer, 200, {"messages": msgs, "active_job_id": self.active_conv_jobs.get(cid)})
+                    # 优先用内存里的活跃任务；若服务端重启过（内存已清空），
+                    # 回退到 DB 里记录的悬空任务，让前端知道"有一轮没跑完、可重试"。
+                    active_job = self.active_conv_jobs.get(cid)
+                    dangling = None
+                    if not active_job:
+                        dr = self.db.execute(
+                            "SELECT pending_job_id, pending_created_at FROM conversations WHERE id = ?", (cid,)
+                        ).fetchone()
+                        if dr and dr[0]:
+                            # 超过 2 小时的悬空记录视为过期，忽略
+                            if int(time.time()) - int(dr[1] or 0) < 7200:
+                                dangling = {"job_id": dr[0], "created_at": int(dr[1] or 0), "stale": True}
+                    await self._send_json(writer, 200, {
+                        "messages": msgs,
+                        "active_job_id": active_job,
+                        "dangling_job": dangling,
+                    })
                     return
                 if rest.endswith("/compact") and method == "POST":
                     cid = rest[:-len("/compact")]
@@ -1073,7 +1092,8 @@ class AppServer:
         writer.write(head + content)
         await writer.drain()
 
-    async def _summarize_dropped(self, dropped_rows, c_model: str, mode: str, workspace: str) -> str:
+    async def _summarize_dropped(self, dropped_rows, c_model: str, mode: str, workspace: str,
+                                 prev_summary: str = "") -> str:
         """把即将被裁掉的历史压成一段交接摘要（而不是直接丢弃）。
 
         环境约束：本机系统内存仅剩约 2.4GB，服务端 MemoryMax=256M。
@@ -1122,14 +1142,26 @@ class AppServer:
             return ""
 
         sys_p = (
-            "你是上下文压缩器。把下面的历史压缩成一份**可直接接续工作**的中文交接摘要。\n"
+            "你是上下文压缩器。把下面的历史整理成一份**可直接接续工作**的中文交接摘要。\n"
             "硬性要求：\n"
             "1. 必须保留：工作区路径、文件路径/脚本名、已确认的技术结论（含数字/偏移/签名）、"
             "用户明确下达的指令与禁止事项、已排除的错误路线。\n"
             "2. 必须写明：当前进行到哪一步、下一步应该做什么。\n"
             "3. 不要写客套话、不要重复原文、不要编造未出现的信息。\n"
             "4. 控制在 600 字以内，用分点。\n"
+            "5. **如果提供了旧摘要**：输出的是「旧摘要 + 新历史」合并重写后的唯一版本，"
+            "不是两段拼接。新历史中的实验结论优先于旧摘要；旧摘要中已被新证据推翻的说法"
+            "必须删掉或标注为「已推翻」，绝不能把矛盾结论并列保留。\n"
         )
+        # 若已有旧摘要，一并作为输入让模型重写（而不是简单拼接）
+        user_content = "\n\n".join(lines)
+        if prev_summary and prev_summary.strip():
+            user_content = (
+                "【旧摘要（可能包含已被后续实验推翻的结论）】\n"
+                + prev_summary.strip()[:3000]
+                + "\n\n【之后新增的历史】\n"
+                + user_content
+            )
         try:
             req_id = secrets.token_hex(8)
             q: asyncio.Queue = asyncio.Queue()
@@ -1141,7 +1173,7 @@ class AppServer:
                     "model": c_model,
                     "messages": [
                         {"role": "system", "content": sys_p},
-                        {"role": "user", "content": "\n\n".join(lines)},
+                        {"role": "user", "content": user_content},
                     ],
                     "reasoning_effort": "none",
                     "temperature": 0.2,
@@ -1430,18 +1462,16 @@ class AppServer:
         dropped_rows.reverse()
 
         # 有历史需要裁掉时，先把它压成交接摘要（而不是静默丢弃）。
-        # 合并策略：旧摘要 + 新摘要 -> 一条新的滚动摘要，模型始终看得到全过程。
+        # 合并策略：把"旧摘要 + 新增历史"一起交给模型**重写**成一份新摘要，
+        # 而不是简单拼接。原因：旧摘要里的结论可能已被后续实验推翻
+        # （本会话真实发生过：旧摘要说"签名在 offset 12"，后来证明是 offset 8），
+        # 直接拼接会让模型同时看到互相矛盾的结论。
         if dropped_rows and self.hub.online:
-            new_sum = await self._summarize_dropped(dropped_rows, model, mode, workspace)
+            new_sum = await self._summarize_dropped(
+                dropped_rows, model, mode, workspace, prev_summary=rolling_summary
+            )
             if new_sum:
-                if rolling_summary:
-                    rolling_summary = (
-                        rolling_summary.rstrip()
-                        + "\n\n--- 之后又发生的进展 ---\n"
-                        + new_sum.strip()
-                    )
-                else:
-                    rolling_summary = new_sum.strip()
+                rolling_summary = new_sum.strip()
                 # 摘要本身限长，防止无限膨胀（环境内存紧张）
                 if len(rolling_summary) > 6000:
                     rolling_summary = "（更早部分已省略）\n" + rolling_summary[-5500:]
@@ -1528,6 +1558,15 @@ class AppServer:
         job_rec = {"id": req_id, "conv_id": cid, "events": [], "done": False, "created_at": time.time()}
         self.job_states[req_id] = job_rec
         self.active_conv_jobs[cid] = req_id
+        # 落盘"进行中任务"，这样服务端重启后前端仍能知道上一轮没跑完
+        try:
+            self.db.execute(
+                "UPDATE conversations SET pending_job_id = ?, pending_created_at = ? WHERE id = ?",
+                (req_id, int(time.time()), cid),
+            )
+            self.db.commit()
+        except Exception:
+            pass
         # 保留已完成任务 90 分钟，覆盖断线重连窗口（40 分钟）+ 余量。
         # 客户端刷新/重连靠 /api/chat/job 按 offset 续读，清理太早会拿不到结果。
         now_t = time.time()
@@ -1835,6 +1874,15 @@ class AppServer:
                 self.hub.stream_queues.pop(req_id, None)
                 if self.active_conv_jobs.get(cid) == req_id:
                     self.active_conv_jobs.pop(cid, None)
+                # 本轮已收尾（无论成功/失败），清掉"进行中"标记
+                try:
+                    self.db.execute(
+                        "UPDATE conversations SET pending_job_id = '', pending_created_at = 0 WHERE id = ? AND pending_job_id = ?",
+                        (cid, req_id),
+                    )
+                    self.db.commit()
+                except Exception:
+                    pass
                 job_rec["done"] = True
                 await sse_q.put(None)
                 ans = "".join(full_content)

@@ -551,14 +551,18 @@ class WsClient:
         self.jobs: dict[str, dict] = {}
 
     async def connect(self) -> None:
-        assert self.url.startswith("wss://")
+        if not self.url.startswith("wss://"):
+            raise RuntimeError(f"bridge url 必须是 wss://，当前: {self.url}")
         rest = self.url[6:]
         host_port, _, path = rest.partition("/")
         path = "/" + path
         host, _, port_s = host_port.partition(":")
         port = int(port_s) if port_s else 443
         ctx = ssl.create_default_context()
-        self.reader, self.writer = await asyncio.open_connection(host, port, ssl=ctx)
+        # DNS 抖动时 getaddrinfo 可能卡很久，加硬超时让主循环能及时重试
+        self.reader, self.writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ctx), timeout=20.0
+        )
         ws_key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
         req = (
             f"GET {path} HTTP/1.1\r\n"
@@ -1428,8 +1432,13 @@ class WsClient:
             await task
 
     async def run_forever(self) -> None:
+        # 断线重连主循环：任何异常都必须被吞掉并重试，绝不能让进程退出。
+        # 之前进程会整体消失，是因为 pinger 是独立 task：DNS 抖动时它会抛
+        # getaddrinfo failed，异常无人 await -> 变成"未处理 task 异常"，
+        # 严重时直接把进程带走（日志里最后停在 Connected. 然后进程没了）。
         backoff = 1.0
         while True:
+            ping_task = None
             try:
                 print(f"[lc-bridge] Connecting to {BRIDGE_URL} ...", flush=True)
                 await self.connect()
@@ -1437,41 +1446,80 @@ class WsClient:
                 backoff = 1.0
 
                 async def pinger():
+                    # 心跳失败只记录，绝不抛出去：它只是一个保活信号，
+                    # 失败说明连接大概率已断，让主循环的 read_frame 去感知即可。
                     while True:
-                        await asyncio.sleep(20)
-                        await self.send_frame(0x9, b"hb")
+                        try:
+                            await asyncio.sleep(20)
+                            await self.send_frame(0x9, b"hb")
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            print(f"[lc-bridge] ping failed: {exc}", flush=True)
+                            return
 
                 ping_task = asyncio.create_task(pinger())
-                try:
-                    while True:
-                        opcode, data = await self.read_frame()
-                        if opcode == 0x8:
-                            break
-                        if opcode == 0x9:
-                            await self.send_frame(0xA, data)
-                            continue
-                        if opcode == 0xA:
-                            continue
-                        if opcode in (0x1, 0x2):
+                while True:
+                    opcode, data = await self.read_frame()
+                    if opcode == 0x8:
+                        break
+                    if opcode == 0x9:
+                        await self.send_frame(0xA, data)
+                        continue
+                    if opcode == 0xA:
+                        continue
+                    if opcode in (0x1, 0x2):
+                        try:
                             msg = json.loads(data.decode("utf-8"))
-                            if msg.get("type") == "chat_req":
-                                asyncio.create_task(self.run_chat_async(msg))
-                            else:
-                                asyncio.create_task(self.handle_message(msg))
-                finally:
-                    ping_task.cancel()
+                        except Exception:
+                            continue
+                        if msg.get("type") == "chat_req":
+                            asyncio.create_task(self.run_chat_async(msg))
+                        else:
+                            asyncio.create_task(self.handle_message(msg))
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 print(f"[lc-bridge] Disconnected: {exc}", flush=True)
             finally:
+                if ping_task is not None:
+                    ping_task.cancel()
+                    try:
+                        await ping_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
                 if self.writer:
                     try:
                         self.writer.close()
                     except Exception:
                         pass
+                self.writer = None
+                self.reader = None
+            # 指数退避：DNS 抖动时不要 15 秒以上，否则用户以为服务挂了
             await asyncio.sleep(backoff)
-            backoff = min(15.0, backoff * 2)
+            backoff = min(30.0, backoff * 1.6)
+
+
+def _supervise() -> None:
+    """最外层守护：run_forever 理论上不会返回，但网络栈的极端情况下可能
+    抛未捕获异常。这里兜住并重启，保证桥接进程不会凭空消失——之前进程
+    消失导致"任务跑到一半卡住、前端显示一半进度"就是这个原因。
+    """
+    while True:
+        try:
+            client = WsClient(BRIDGE_URL, read_secret())
+            asyncio.run(client.run_forever())
+            print("[lc-bridge] run_forever 返回了，3 秒后重启…", flush=True)
+        except KeyboardInterrupt:
+            print("[lc-bridge] 收到 Ctrl+C，退出。", flush=True)
+            return
+        except Exception as exc:
+            print(f"[lc-bridge] 致命异常，5 秒后重启: {exc}", flush=True)
+        try:
+            time.sleep(3.0)
+        except KeyboardInterrupt:
+            return
 
 
 if __name__ == "__main__":
-    client = WsClient(BRIDGE_URL, read_secret())
-    asyncio.run(client.run_forever())
+    _supervise()

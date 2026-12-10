@@ -45,6 +45,8 @@
     permMode: ["readonly", "confirm", "full"].includes(localStorage.getItem("lc_perm_mode")) ? localStorage.getItem("lc_perm_mode") : "confirm",
     // 服务端强制权限档位（config.json force_perm）。非空时浏览器端不可改。
     forcePerm: "",
+    // 正在接管的 job id，用于防止每 8 秒轮询重复开接管
+    _attachingJobId: null,
     temperature: parseFloat(localStorage.getItem("lc_temp") || "0.7"),
     maxTokens: parseInt(localStorage.getItem("lc_max_tokens") || "4096", 10),
     topP: parseFloat(localStorage.getItem("lc_top_p") || "0.95"),
@@ -684,6 +686,9 @@
         const el = state.switchStartedAt ? ` · ${((Date.now() - state.switchStartedAt) / 1000).toFixed(1)}s` : "";
         txt.textContent = `正在切换/启动模型${el}…`;
         toast.classList.remove("hidden");
+      } else if (state.streaming) {
+        // 正在推理时，status 的瞬时抖动不代表模型没启动。此时绝不显示"未启动"。
+        toast.classList.add("hidden");
       } else if (!modelReady) {
         txt.textContent = "模型服务未启动";
         toast.classList.remove("hidden");
@@ -691,8 +696,14 @@
         toast.classList.add("hidden");
       }
     }
-    if (sBtn && !state.streaming) {
-      sBtn.disabled = !modelReady || state.restartingModel;
+    if (sBtn) {
+      if (state.streaming) {
+        // 流式中：按钮必须是"停止"且永远可点，否则用户没法中断任务
+        sBtn.disabled = false;
+        sBtn.classList.add("is-stop");
+      } else {
+        sBtn.disabled = !modelReady || state.restartingModel;
+      }
     }
   }
 
@@ -1275,13 +1286,93 @@
 
   // Status & Control
   async function refreshStatus() {
+    let ok = false;
     try {
       const st = await api("/api/status");
+      // 关键：任务正在流式时，一次 /api/status 超时或返回 llama_running=false
+      // 并不代表模型真的停了（长任务里 bridge 会被别的请求占着）。
+      // 此时不能把界面打成"模型服务未启动"，否则横幅和按钮会和实际状态打架。
+      if (state.streaming && st && st.bridge_online === false) {
+        st.bridge_online = state.status.bridge_online;
+      }
+      if (state.streaming && st && st.llama_running === false && state.status.llama_running) {
+        // 流式中偶发的假阴性：保留上一次的可用状态，等任务结束再以真实结果为准
+        st.llama_running = true;
+      }
       state.status = st;
       renderStatus(st);
+      ok = true;
     } catch {
-      state.status = { bridge_online: false, llama_running: false };
-      renderStatus(state.status);
+      // 请求失败只更新连通性提示，不粗暴地把 llama_running 判死
+      if (!state.streaming) {
+        state.status = { bridge_online: false, llama_running: false };
+        renderStatus(state.status);
+      } else {
+        renderStatus(state.status);
+      }
+    }
+    // 无论 status 成功与否，都用服务端真实任务记录校准一次按钮/横幅
+    await syncRunningJobState(ok);
+  }
+
+  // 以服务端 active_job_id 为准，校准「是否真有任务在跑」以及停止按钮可用性。
+  // 这是修"一半进度但提示未启动、停止按钮点不了"的核心：前端内部变量可能
+  // 与实际脱节，服务端记录才是唯一可信来源。
+  async function syncRunningJobState(statusKnown = false) {
+    const sBtn = $("send-btn");
+    if (!state.currentConvId) {
+      if (sBtn) sBtn.disabled = false;
+      return;
+    }
+    let activeJobId = null;
+    try {
+      const d = await api(`/api/conversations/${state.currentConvId}/messages`);
+      activeJobId = d && d.active_job_id ? String(d.active_job_id) : null;
+    } catch {
+      return; // 拿不到就不动，避免误判
+    }
+    const reallyRunning = Boolean(activeJobId);
+    if (reallyRunning) {
+      // 正在正常流式时，不要用轮询结果覆盖 currentReqId：
+      // 当前 SSE 通道掌握的那个 id 才是权威的，覆盖会让"停止"打到错误的任务上。
+      if (!state.streaming) {
+        state.currentReqId = activeJobId;
+      }
+      if (sBtn) sBtn.disabled = false;
+      if (!state.streaming) {
+        // 前端以为没在跑，但服务端在跑 —— 接管进度，避免"一半进度卡住"
+        state.streaming = true;
+        sBtn.classList.add("is-stop");
+        sBtn.title = "停止生成";
+        showNoticeToast("检测到后台任务仍在运行，正在接管进度…");
+        // 防重入：同一 job 已在接管中就不要重复开轮询
+        if (state._attachingJobId !== activeJobId) {
+          state._attachingJobId = activeJobId;
+          attachToRunningJob(state.currentConvId, activeJobId)
+            .catch(() => {})
+            .finally(() => {
+              if (state._attachingJobId === activeJobId) state._attachingJobId = null;
+            });
+        }
+      } else {
+        sBtn.classList.add("is-stop");
+      }
+      // 有任务在跑时绝不显示"模型服务未启动"
+      const toast = $("top-warn-toast");
+      if (toast) toast.classList.add("hidden");
+    } else if (state.streaming) {
+      // 前端以为在跑、服务端说没有 —— 以服务端为准收尾
+      state.streaming = false;
+      state.currentReqId = null;
+      if (sBtn) {
+        sBtn.classList.remove("is-stop");
+        sBtn.title = "发送";
+        sBtn.disabled = !(state.status.bridge_online && state.status.llama_running);
+      }
+    } else {
+      if (sBtn && !state.streaming) {
+        sBtn.disabled = !(state.status.bridge_online && state.status.llama_running);
+      }
     }
   }
 
@@ -1676,7 +1767,45 @@
     toggleDrawer(false);
     if (data.active_job_id && !state.streaming) {
       attachToRunningJob(cid, data.active_job_id);
+    } else if (data.dangling_job && !state.streaming) {
+      // 服务端重启过：内存里的任务记录没了，但上一轮确实没跑完。
+      // 明确告诉用户，并提供"重新加载进度 / 重发"入口，而不是静默卡住。
+      showDanglingJobBanner(cid, data.dangling_job);
     }
+  }
+
+  // 上一轮没跑完（通常是桥接/服务重启导致记录丢失）时的提示条
+  function showDanglingJobBanner(cid, info) {
+    const box = $("messages");
+    if (!box) return;
+    const old = $("dangling-job-banner");
+    if (old) old.remove();
+    const el = document.createElement("div");
+    el.id = "dangling-job-banner";
+    el.className = "dangling-banner";
+    const when = info.created_at ? new Date(info.created_at * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
+    el.innerHTML = '<span class="dangling-text"></span>' +
+      '<button type="button" class="btn-ctrl" data-act="reload">重新加载进度</button>' +
+      '<button type="button" class="btn-ctrl primary" data-act="retry">继续本轮</button>' +
+      '<button type="button" class="btn-ctrl" data-act="dismiss">忽略</button>';
+    el.querySelector(".dangling-text").textContent =
+      `上一轮任务未正常结束${when ? "（" + when + " 开始）" : ""}，可能是服务重启导致记录丢失。`;
+    el.querySelector('[data-act="reload"]').onclick = async () => {
+      el.remove();
+      await selectConversation(cid);
+    };
+    el.querySelector('[data-act="retry"]').onclick = async () => {
+      el.remove();
+      // 用最后一条用户消息重发
+      const lastUser = [...state.messages].reverse().find((m) => m.role === "user");
+      if (lastUser && lastUser.content) {
+        await sendMessage(lastUser.content, false);
+      } else {
+        showNoticeToast("找不到可重发的用户消息");
+      }
+    };
+    el.querySelector('[data-act="dismiss"]').onclick = () => el.remove();
+    box.insertBefore(el, box.firstChild);
   }
 
   function escapeHtml(s) {
@@ -3532,8 +3661,29 @@
 
   $("send-btn").onclick = async () => {
     if (state.streaming) {
-      if (state.currentReqId) {
-        await api("/api/chat/cancel", { method: "POST", body: JSON.stringify({ req_id: state.currentReqId }) }).catch(() => {});
+      // 停止任务：若前端没记住 req_id，先从服务端取，避免"点了没反应"
+      let reqId = state.currentReqId;
+      if (!reqId && state.currentConvId) {
+        try {
+          const d = await api(`/api/conversations/${state.currentConvId}/messages`);
+          if (d && d.active_job_id) reqId = String(d.active_job_id);
+        } catch {}
+      }
+      if (reqId) {
+        showNoticeToast("正在停止任务…");
+        await api("/api/chat/cancel", { method: "POST", body: JSON.stringify({ req_id: reqId }) }).catch(() => {});
+        state.currentReqId = reqId;
+      } else {
+        showNoticeToast("未找到正在运行的任务");
+      }
+      // 立即反馈：把按钮切回可发送，稍后 syncRunningJobState 会按服务端真实状态校准
+      state.streaming = false;
+      state.currentReqId = null;
+      const sBtn = $("send-btn");
+      if (sBtn) {
+        sBtn.classList.remove("is-stop");
+        sBtn.title = "发送";
+        sBtn.disabled = false;
       }
     } else {
       sendMessage();

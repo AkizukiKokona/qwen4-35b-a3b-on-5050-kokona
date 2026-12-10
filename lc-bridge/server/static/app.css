@@ -2504,6 +2504,33 @@ html[data-theme="dark"] .msg-error-box {
   overflow-y: auto;
 }
 
+/* 上一轮未正常结束的提示条 */
+.dangling-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.10);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.dangling-banner .dangling-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  line-height: 1.5;
+}
+.dangling-banner .btn-ctrl {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .dangling-banner .btn-ctrl { flex: 1 1 calc(50% - 4px); }
+}
+
 /* 消息时间戳：发送时间 / 完成时间 / 用时 */
 .msg-stamp {
   display: flex;

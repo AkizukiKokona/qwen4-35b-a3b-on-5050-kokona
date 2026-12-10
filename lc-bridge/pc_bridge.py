@@ -951,7 +951,7 @@ class WsClient:
                              "text": f"正在继续处理（第 {_round + 1} 轮工具循环）…"},
                         )
                         compact_old_tools(messages, keep_recent_tools=2)
-                        if max(last_ctx_tokens, est_tokens(messages)) > int(ctx_limit * 0.82):
+                        if max(last_ctx_tokens, est_tokens(messages)) > int(ctx_limit * 0.70):
                             main_loop.call_soon_threadsafe(
                                 q.put_nowait,
                                 {"type": "status", "id": req_id, "text": "上下文接近上限，正在自动压缩早期对话…"},
@@ -1132,9 +1132,10 @@ class WsClient:
                                                 "predicted_ms": round(acc_timings["predicted_ms"] + pms, 1),
                                                 "prompt_n": int(round_timings.get("prompt_n", 0) or 0),
                                                 "cache_n": int(round_timings.get("cache_n", 0) or 0),
-                                                "ctx_used": int(round_timings.get("prompt_n", 0) or 0)
-                                                + int(round_timings.get("cache_n", 0) or 0)
-                                                + int(round_timings.get("predicted_n", 0) or 0),
+                                                # ctx_used = 本轮实际输入 token。cache_n 是"本次
+                                                # 命中了多少 KV 缓存"，多轮工具循环里会累加到几十万，
+                                                # 它不是上下文占用，加进来会让显示爆表且乱跳。
+                                                "ctx_used": int(round_timings.get("prompt_n", 0) or 0),
                                             },
                                         )
                             choices = j.get("choices") or []
@@ -1225,12 +1226,39 @@ class WsClient:
                         messages.append({"role": "assistant", "content": "".join(assistant_text) or None, "tool_calls": ordered_calls})
                         for tc in ordered_calls:
                             fn_name = tc["function"]["name"]
-                            raw_args = tc["function"]["arguments"] or "{}"
+                            raw_args = tc["function"]["arguments"] or ""
+                            t0_ms = int(time.time() * 1000)
+                            # 参数 JSON 解析失败（典型：max_tokens 截断导致参数不完整）时，
+                            # 绝不能用空参数去执行工具，否则要么乱改文件，要么前端卡在
+                            # streaming_args 直到超时。直接发一个失败的 tool_end 收尾。
+                            if not raw_args or not raw_args.strip():
+                                main_loop.call_soon_threadsafe(
+                                    q.put_nowait,
+                                    {"type": "tool_start", "id": req_id, "tool_call_id": tc["id"],
+                                     "name": fn_name, "args": raw_args, "started_at": t0_ms},
+                                )
+                                main_loop.call_soon_threadsafe(
+                                    q.put_nowait,
+                                    {"type": "tool_end", "id": req_id, "tool_call_id": tc["id"],
+                                     "result": f"工具 {fn_name} 参数为空（模型输出被截断），未执行",
+                                     "error": True, "ended_at": int(time.time() * 1000)},
+                                )
+                                continue
                             try:
                                 parsed_args = json.loads(raw_args)
-                            except Exception:
-                                parsed_args = {}
-                            t0_ms = int(time.time() * 1000)
+                            except Exception as exc:
+                                main_loop.call_soon_threadsafe(
+                                    q.put_nowait,
+                                    {"type": "tool_start", "id": req_id, "tool_call_id": tc["id"],
+                                     "name": fn_name, "args": raw_args, "started_at": t0_ms},
+                                )
+                                main_loop.call_soon_threadsafe(
+                                    q.put_nowait,
+                                    {"type": "tool_end", "id": req_id, "tool_call_id": tc["id"],
+                                     "result": f"工具 {fn_name} 参数不是合法 JSON（模型输出被截断）：{exc}。原始参数：{raw_args[:200]}",
+                                     "error": True, "ended_at": int(time.time() * 1000)},
+                                )
+                                continue
                             main_loop.call_soon_threadsafe(
                                 q.put_nowait,
                                 {"type": "status", "id": req_id, "text": f"正在调用 {fn_name}…"},
@@ -1328,10 +1356,10 @@ class WsClient:
                                 q.put_nowait,
                                 {"type": "tool_end", "id": req_id, "tool_call_id": tc["id"], "result": tool_text, "error": is_err, "ended_at": int(time.time() * 1000)},
                             )
-                            # 工具结果进上下文前先限长：单条最多 8K 字符（约 2.8K tokens），
+                            # 工具结果进上下文前先限长：单条最多 4K 字符（约 1.4K tokens），
                             # 避免一次 list_dir / run_command 就把 32K 窗口吃掉大半。
                             # 完整结果仍通过 tool_end 发给 WebUI 展示，只是不整段回灌给模型。
-                            TOOL_RESULT_MAX = 8000
+                            TOOL_RESULT_MAX = 4000
                             ctx_tool_text = tool_text
                             if len(ctx_tool_text) > TOOL_RESULT_MAX:
                                 ctx_tool_text = (
@@ -1360,8 +1388,9 @@ class WsClient:
                         "prompt_ms": round(i_ms, 1),
                         "prompt_tps": round((acc_timings["prompt_n"] * 1000.0 / i_ms), 2) if i_ms > 0 else 0,
                         "cache_n": acc_timings["cache_n"],
-                        # 上下文真实占用：累计 prompt + cache + 已生成，WebUI 用它而不是自己估
-                        "ctx_used": acc_timings["prompt_n"] + acc_timings["cache_n"] + acc_timings["predicted_n"],
+                        # 上下文占用 = 本轮实际输入 prompt_n。cache_n 是累计缓存命中，
+                        # 多轮工具循环会累加到几十万，不属于上下文占用。
+                        "ctx_used": acc_timings["prompt_n"],
                     }
                 main_loop.call_soon_threadsafe(q.put_nowait, {"type": "done", "id": req_id, "meta": meta})
             except Exception as exc:

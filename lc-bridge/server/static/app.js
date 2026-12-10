@@ -539,11 +539,9 @@
   }
 
   // 上下文用量口径：
-  //   只有「最近一次成功推理」拿到的 prompt_n + cache_n + predicted_n 才代表
-  //   真正被吃进 KV 的 token 数。之前这里对每条消息的 meta 反复覆盖 used，
-  //   流式过程中 meta 每 200ms 就变一次，于是数字剧烈抖动，而且只有结束时
-  //   才落到最终值。现在改成：优先用后端给出的 ctx_used（唯一可信），
-  //   其次用最后一条带完整 timings 的助手消息，最后才退化成字符估算。
+  //   当前占用 = 本轮实际输入 prompt_n（后端下发的 ctx_used 已是这个值）。
+  //   cache_n 是累计 KV 缓存命中数，不是占用，多轮工具循环能累加到几十万，
+  //   再加进去会让显示爆表且乱跳（实测 543375 / 1109697）。
   function computeContextUsage() {
     let latest = null;
     let sumPrompt = 0, sumPromptMs = 0, sumDecode = 0, sumDecodeMs = 0, sumCache = 0;
@@ -554,9 +552,8 @@
       if (m.meta.predicted_n) sumDecode += Number(m.meta.predicted_n);
       if (m.meta.predicted_ms) sumDecodeMs += Number(m.meta.predicted_ms);
       if (m.meta.cache_n) sumCache += Number(m.meta.cache_n);
-      const exact = Number(m.meta.ctx_used || 0);
-      const derived = Number(m.meta.prompt_n || 0) + Number(m.meta.cache_n || 0) + Number(m.meta.predicted_n || 0);
-      const v = exact || derived;
+      // 只用 prompt_n 作为上下文占用；cache_n 仅作统计展示
+      const v = Number(m.meta.ctx_used || 0) || Number(m.meta.prompt_n || 0);
       if (v > 0) latest = v;
     }
     let used = latest || 0;
@@ -568,6 +565,11 @@
     }
     return { used, estimated, sumPrompt, sumPromptMs, sumDecode, sumDecodeMs, sumCache };
   }
+
+  // 上下文用量和实时 tks 一样，每 200ms 强制刷新，避免流式期间显示错乱/滞后。
+  setInterval(() => {
+    if (state.streaming || state.messages.length) updateContextGauge();
+  }, 200);
 
   function updateContextGauge() {
     const model = state.selectedModel || "Kokona-Qwen4-32K";

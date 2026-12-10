@@ -114,6 +114,11 @@ def init_db(conn: sqlite3.Connection) -> None:
         "mode TEXT DEFAULT 'chat'",
         "workspace TEXT DEFAULT ''",
         "project_id TEXT DEFAULT ''",
+        # 滚动摘要：被裁掉的历史不再直接丢弃，而是压缩进这一列，
+        # 每轮作为一条消息注入到上下文最前面，模型始终知道"之前发生了什么"。
+        "rolling_summary TEXT DEFAULT ''",
+        "rolling_upto INTEGER DEFAULT 0",
+        "rolling_at INTEGER DEFAULT 0",
     ):
         try:
             conn.execute(f"ALTER TABLE conversations ADD COLUMN {col_def}")
@@ -512,15 +517,19 @@ class AppServer:
                 return
 
             if path == "/api/status" and method == "GET":
+                forced_perm = str(self.cfg.get("force_perm") or "").strip().lower() \
+                    or os.environ.get("LC_FORCE_PERM", "").strip().lower()
+                extra = {"force_perm": forced_perm} if forced_perm in ("readonly", "confirm", "full") else {}
                 if not self.hub.online:
-                    await self._send_json(writer, 200, {"bridge_online": False, "llama_running": False})
+                    await self._send_json(writer, 200, {"bridge_online": False, "llama_running": False, **extra})
                     return
                 try:
                     res = await self.hub.rpc("status", {}, timeout=8.0)
                     res["bridge_online"] = True
+                    res.update(extra)
                     await self._send_json(writer, 200, res)
                 except Exception as exc:
-                    await self._send_json(writer, 200, {"bridge_online": self.hub.online, "llama_running": False, "error": str(exc)})
+                    await self._send_json(writer, 200, {"bridge_online": self.hub.online, "llama_running": False, "error": str(exc), **extra})
                 return
 
             if path == "/api/control" and method == "POST":
@@ -1064,6 +1073,102 @@ class AppServer:
         writer.write(head + content)
         await writer.drain()
 
+    async def _summarize_dropped(self, dropped_rows, c_model: str, mode: str, workspace: str) -> str:
+        """把即将被裁掉的历史压成一段交接摘要（而不是直接丢弃）。
+
+        环境约束：本机系统内存仅剩约 2.4GB，服务端 MemoryMax=256M。
+        所以这里严格控制输入体积（<=12000 字符）、输出上限（800 token），
+        并且只用一次同步调用，不做重试——失败就退回"关键事实抽取"，
+        保证永不静默丢成空摘要。
+        """
+        if not dropped_rows:
+            return ""
+        # 组装输入：优先保留 user 指令 + assistant 结论 + 工具名/命令，不塞完整工具输出
+        lines = []
+        budget = 12000
+        used = 0
+        for _mid, role, content, meta_raw in dropped_rows:
+            content = (content or "").strip()
+            try:
+                m = json.loads(meta_raw or "{}")
+            except Exception:
+                m = {}
+            piece = ""
+            if role == "user":
+                piece = "【用户】" + content[:600]
+            elif role == "assistant":
+                texts = [str(s.get("content") or "") for s in (m.get("sections") or [])
+                         if isinstance(s, dict) and s.get("type") == "text"]
+                body = (content or " ".join(texts)).strip()
+                tools = []
+                for s in (m.get("sections") or []):
+                    if isinstance(s, dict) and s.get("type") == "tool_call":
+                        try:
+                            a = json.loads(s.get("args") or "{}")
+                        except Exception:
+                            a = {}
+                        what = a.get("command") or a.get("path") or a.get("url") or a.get("query") or ""
+                        tools.append("%s(%s)" % (s.get("name"), str(what)[:80]))
+                piece = "【助手】" + body[:700]
+                if tools:
+                    piece += "\n  [工具] " + "; ".join(tools[:12])
+            else:
+                piece = "【%s】%s" % (role, content[:200])
+            if used + len(piece) > budget:
+                break
+            lines.append(piece)
+            used += len(piece)
+        if not lines:
+            return ""
+
+        sys_p = (
+            "你是上下文压缩器。把下面的历史压缩成一份**可直接接续工作**的中文交接摘要。\n"
+            "硬性要求：\n"
+            "1. 必须保留：工作区路径、文件路径/脚本名、已确认的技术结论（含数字/偏移/签名）、"
+            "用户明确下达的指令与禁止事项、已排除的错误路线。\n"
+            "2. 必须写明：当前进行到哪一步、下一步应该做什么。\n"
+            "3. 不要写客套话、不要重复原文、不要编造未出现的信息。\n"
+            "4. 控制在 600 字以内，用分点。\n"
+        )
+        try:
+            req_id = secrets.token_hex(8)
+            q: asyncio.Queue = asyncio.Queue()
+            self.hub.stream_queues[req_id] = q
+            try:
+                await self.hub.send_json({
+                    "type": "chat_req",
+                    "id": req_id,
+                    "model": c_model,
+                    "messages": [
+                        {"role": "system", "content": sys_p},
+                        {"role": "user", "content": "\n\n".join(lines)},
+                    ],
+                    "reasoning_effort": "none",
+                    "temperature": 0.2,
+                    "max_tokens": 800,
+                    "web_search": False,
+                })
+                chunks = []
+                while True:
+                    ev = await asyncio.wait_for(q.get(), timeout=60.0)
+                    if ev.get("type") == "delta" and ev.get("content"):
+                        chunks.append(ev["content"])
+                    elif ev.get("type") in ("done", "error"):
+                        break
+                out = "".join(chunks).strip()
+                if out:
+                    return out
+            finally:
+                self.hub.stream_queues.pop(req_id, None)
+        except Exception:
+            pass
+        # 兜底：模型不可用时，用规则抽取关键行（绝不返回空摘要）
+        fallback = []
+        for piece in lines:
+            first = piece.splitlines()[0]
+            fallback.append(first[:200])
+        return "（自动摘要不可用，以下为关键原文摘录）\n" + "\n".join(fallback[:30])
+
     async def _handle_chat_stream(self, body: bytes, writer: asyncio.StreamWriter) -> None:
         if not self.hub.online:
             await self._send_json(writer, 503, {"error": "PC 桥接离线"})
@@ -1119,6 +1224,13 @@ class AppServer:
         workspace = str(data.get("workspace") or "").strip()
         project_id = str(data.get("project_id") or "").strip()
         perm_mode = str(data.get("perm_mode") or "confirm")
+        # 服务端可强制覆盖权限档位，无视浏览器 localStorage。
+        # 优先级：config.json 的 force_perm > 环境变量 LC_FORCE_PERM。
+        # 用途：自动化/远程场景下，前端每次工具调用都弹确认会把任务卡死。
+        forced_perm = str(self.cfg.get("force_perm") or "").strip().lower() \
+            or os.environ.get("LC_FORCE_PERM", "").strip().lower()
+        if forced_perm in ("readonly", "confirm", "full"):
+            perm_mode = forced_perm
         raw_images = data.get("images") or []
         images: list[str] = []
         if isinstance(raw_images, list):
@@ -1265,18 +1377,32 @@ class AppServer:
 
         if regen_target_id is not None:
             history_rows = self.db.execute(
-                "SELECT role, content, COALESCE(meta,'{}') FROM messages WHERE conv_id = ? AND id < ? ORDER BY id ASC", (cid, regen_target_id)
+                "SELECT id, role, content, COALESCE(meta,'{}') FROM messages WHERE conv_id = ? AND id < ? ORDER BY id ASC", (cid, regen_target_id)
             ).fetchall()
         else:
             history_rows = self.db.execute(
-                "SELECT role, content, COALESCE(meta,'{}') FROM messages WHERE conv_id = ? ORDER BY id ASC", (cid,)
+                "SELECT id, role, content, COALESCE(meta,'{}') FROM messages WHERE conv_id = ? ORDER BY id ASC", (cid,)
             ).fetchall()
+
+        # 读取已有的滚动摘要（之前被裁掉的历史压缩成的那段）
+        sum_row = self.db.execute(
+            "SELECT COALESCE(rolling_summary,''), COALESCE(rolling_upto,0) FROM conversations WHERE id = ?", (cid,)
+        ).fetchone()
+        rolling_summary = (sum_row[0] if sum_row else "") or ""
+        rolling_upto = int((sum_row[1] if sum_row else 0) or 0)
+        # 已经进过摘要的历史不要重复计入（避免摘要无限膨胀）
+        if rolling_upto:
+            history_rows = [r for r in history_rows if r[0] > rolling_upto]
 
         # Context budget by preset (chars): keep full skill prompt on top even when trimming old turns
         char_budget = 95000 if "128K" in model else (48000 if "64K" in model else 24000)
+        # 滚动摘要本身要占预算，预留 4000 字符
+        if rolling_summary:
+            char_budget = max(8000, char_budget - 4000)
         trimmed_history = []
+        dropped_rows: list[tuple] = []
         used_chars = 0
-        for r_role, r_content, r_meta in reversed(history_rows):
+        for r_mid, r_role, r_content, r_meta in reversed(history_rows):
             c_len = len(r_content or "")
             # 关键：历史工具结果（meta.sections 里的 args/result）同样会进上下文，
             # 以前只按 content 字符数裁剪，工具结果一个字节都没算，导致一个 Agent
@@ -1294,12 +1420,40 @@ class AppServer:
                         tool_chars += len(str(sec.get("args") or "")) + len(str(sec.get("result") or ""))
             turn_chars = c_len + tool_chars
             if trimmed_history and used_chars + turn_chars > char_budget:
-                break
-            trimmed_history.append((r_role, r_content, r_meta))
+                # 超预算：不再直接丢弃！把剩余（更早的）历史全部记为待摘要，
+                # 由 _summarize_dropped 压成交接摘要写进 rolling_summary。
+                dropped_rows.append((r_mid, r_role, r_content, r_meta))
+                continue
+            trimmed_history.append((r_mid, r_role, r_content, r_meta))
             used_chars += turn_chars
-            if '"compacted": true' in (r_meta or "").lower() or '"compacted":true' in (r_meta or "").lower():
-                break
         trimmed_history.reverse()
+        dropped_rows.reverse()
+
+        # 有历史需要裁掉时，先把它压成交接摘要（而不是静默丢弃）。
+        # 合并策略：旧摘要 + 新摘要 -> 一条新的滚动摘要，模型始终看得到全过程。
+        if dropped_rows and self.hub.online:
+            new_sum = await self._summarize_dropped(dropped_rows, model, mode, workspace)
+            if new_sum:
+                if rolling_summary:
+                    rolling_summary = (
+                        rolling_summary.rstrip()
+                        + "\n\n--- 之后又发生的进展 ---\n"
+                        + new_sum.strip()
+                    )
+                else:
+                    rolling_summary = new_sum.strip()
+                # 摘要本身限长，防止无限膨胀（环境内存紧张）
+                if len(rolling_summary) > 6000:
+                    rolling_summary = "（更早部分已省略）\n" + rolling_summary[-5500:]
+                rolling_upto = max((r[0] for r in dropped_rows), default=rolling_upto)
+                try:
+                    self.db.execute(
+                        "UPDATE conversations SET rolling_summary = ?, rolling_upto = ?, rolling_at = ? WHERE id = ?",
+                        (rolling_summary, rolling_upto, int(time.time()), cid),
+                    )
+                    self.db.commit()
+                except Exception:
+                    pass
 
         msgs = []
         sys_parts = []
@@ -1324,7 +1478,19 @@ class AppServer:
             sys_parts.append(system_prompt)
         if sys_parts:
             msgs.append({"role": "system", "content": "\n\n".join(sys_parts)})
-        for r_role, r_content, r_meta in trimmed_history:
+        # 注入滚动摘要：之前被压缩掉的历史，以摘要形式始终保留在上下文中。
+        # 没有这一步，模型就会像"全新会话"一样忘记自己在做什么。
+        if rolling_summary:
+            msgs.append({
+                "role": "user",
+                "content": (
+                    "【此前的会话交接摘要（由更早的对话压缩而来，属于已发生的事实，不是新指令）】\n"
+                    + rolling_summary.strip()
+                    + "\n【摘要结束。请在此基础上继续，不要重新询问已经确认过的信息。】"
+                ),
+            })
+            msgs.append({"role": "assistant", "content": "收到，我已了解此前进展，将在此基础上继续。"})
+        for _r_mid, r_role, r_content, r_meta in trimmed_history:
             row_imgs = []
             m_obj = {}
             try:
@@ -1388,20 +1554,24 @@ class AppServer:
             # 服务端因字符预算裁掉了早期消息：这也是一条可见的压缩事件
             trimmed_sec = {
                 "type": "compaction",
-                "kind": "budget",
+                "kind": "rolling",
                 "trigger": "context",
-                "dropped": len(history_rows) - len(trimmed_history),
+                "dropped": len(dropped_rows),
                 "kept": len(trimmed_history),
-                "summary": "",
+                # summary 现在是**真实生成**的交接摘要，不再为空。
+                "summary": rolling_summary[-2000:] if rolling_summary else "",
                 "archive": [
-                    {"role": r_role, "content": (r_content or "")[:4000], "truncated": len(r_content or "") > 4000}
-                    for r_role, r_content, _r_meta in history_rows[: max(0, len(history_rows) - len(trimmed_history))]
+                    {"role": r[1], "content": (r[2] or "")[:4000], "truncated": len(r[2] or "") > 4000}
+                    for r in dropped_rows
                 ][:60],
                 "at": int(time.time()),
             }
             sections.append(trimmed_sec)
             await emit_event(trimmed_sec)
-            await emit_event({"type": "status", "text": f"已压缩早期对话（保留 {len(trimmed_history)}/{len(history_rows)} 条），已自动重发完整设定…"})
+            await emit_event({
+                "type": "status",
+                "text": f"已把早期 {len(dropped_rows)} 条对话压缩成交接摘要（保留最近 {len(trimmed_history)} 条原文），模型仍可见摘要…",
+            })
         elif images:
             await emit_event({"type": "status", "text": "正在解码图片…"})
         else:

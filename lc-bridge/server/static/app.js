@@ -43,6 +43,8 @@
       }
     })(),
     permMode: ["readonly", "confirm", "full"].includes(localStorage.getItem("lc_perm_mode")) ? localStorage.getItem("lc_perm_mode") : "confirm",
+    // 服务端强制权限档位（config.json force_perm）。非空时浏览器端不可改。
+    forcePerm: "",
     temperature: parseFloat(localStorage.getItem("lc_temp") || "0.7"),
     maxTokens: parseInt(localStorage.getItem("lc_max_tokens") || "4096", 10),
     topP: parseFloat(localStorage.getItem("lc_top_p") || "0.95"),
@@ -377,7 +379,10 @@
     if (btn) {
       btn.classList.toggle("perm-danger", isFull);
       const lbl = PERM_CHOICES.find((x) => x.value === state.permMode)?.label || "权限";
-      btn.title = `AI 权限：${lbl}`;
+      btn.title = state.forcePerm
+        ? `AI 权限：${lbl}（服务端已锁定，浏览器无法修改）`
+        : `AI 权限：${lbl}`;
+      btn.style.opacity = state.forcePerm ? "0.85" : "";
     }
     if (permSlider) permSlider.setIndex(Math.max(0, PERM_MODES.indexOf(state.permMode)));
   }
@@ -388,6 +393,12 @@
       choices: PERM_CHOICES,
       initialIndex: Math.max(0, PERM_MODES.indexOf(state.permMode)),
       onCommit: (_idx, ch) => {
+        // 服务端强制了权限时，忽略浏览器端切换，避免"看着能改、实际不生效"
+        if (state.forcePerm) {
+          showNoticeToast(`权限由服务端锁定为「${PERM_CHOICES.find((x) => x.value === state.permMode)?.label || state.permMode}」`);
+          syncPermUI();
+          return;
+        }
         state.permMode = ch.value;
         localStorage.setItem("lc_perm_mode", state.permMode);
         syncPermUI();
@@ -1303,6 +1314,18 @@
   }
 
   function renderStatus(st) {
+    // 服务端若锁定了权限档位，直接覆盖本地状态，保证 UI 与实际执行一致
+    const fp = String(st.force_perm || "").trim().toLowerCase();
+    if (["readonly", "confirm", "full"].includes(fp)) {
+      state.forcePerm = fp;
+      if (state.permMode !== fp) {
+        state.permMode = fp;
+        localStorage.setItem("lc_perm_mode", fp);
+      }
+      syncPermUI();
+    } else {
+      state.forcePerm = "";
+    }
     const dot = $("status-dot");
     dot.className = "status-dot";
     if (!st.bridge_online) {

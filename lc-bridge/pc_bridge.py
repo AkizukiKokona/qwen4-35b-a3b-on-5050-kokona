@@ -691,8 +691,25 @@ class WsClient:
                 evs = job["events"][offset:]
                 for ev in evs:
                     await self.send_json(ev)
+                # 断线期间如果任务已经跑完，重放的最后一条可能不是 done（例如
+                # 收尾事件是在断线后产生的）。补发一条 done，避免前端永远等待。
+                if job.get("done") and not any(
+                    isinstance(e, dict) and e.get("type") == "done" for e in evs
+                ):
+                    await self.send_json({
+                        "type": "done",
+                        "id": req_id,
+                        "meta": job.get("meta") or {},
+                    })
             else:
-                await self.send_json({"type": "error", "id": req_id, "error": "本机任务记录已过期"})
+                # 桥接进程重启后内存里的任务记录会丢失（这是进程级状态，无法保留）。
+                # 明确告知服务端"任务已丢失"而不是含糊的"记录已过期"，
+                # 让服务端能把已收到的部分落库，并给用户一个可理解的交代。
+                await self.send_json({
+                    "type": "job_lost",
+                    "id": req_id,
+                    "reason": "桥接进程已重启，本机任务记录随进程丢失",
+                })
         elif t == "chat_cancel":
             self.ctrl.active_chats[req_id] = False
         elif t == "chat_req":
@@ -1352,11 +1369,12 @@ class WsClient:
             finally:
                 main_loop.call_soon_threadsafe(q.put_nowait, None)
 
-        job = {"id": req_id, "events": [], "done": False, "created_at": time.time()}
+        job = {"id": req_id, "events": [], "done": False, "created_at": time.time(), "meta": {}}
         self.jobs[req_id] = job
-        # Prune finished jobs older than 30 min
+        # 保留已完成任务 90 分钟：服务端断线重连窗口最长 40 分钟，
+        # 保留期必须覆盖它，否则重连后 job_replay 只会拿到"记录已过期"。
         now_t = time.time()
-        for k in [jk for jk, jv in self.jobs.items() if jv.get("done") and now_t - jv.get("created_at", 0) > 1800]:
+        for k in [jk for jk, jv in self.jobs.items() if jv.get("done") and now_t - jv.get("created_at", 0) > 5400]:
             self.jobs.pop(k, None)
 
         fut = asyncio.to_thread(worker)
@@ -1367,9 +1385,13 @@ class WsClient:
                 if item is None:
                     break
                 job["events"].append(item)
+                if isinstance(item, dict) and item.get("type") == "done":
+                    job["meta"] = item.get("meta") or {}
                 try:
                     await self.send_json(item)
                 except Exception:
+                    # 断线期间发不出去是正常的：事件已存进 job["events"]，
+                    # 重连后由 job_replay 按 offset 补齐。
                     pass
         finally:
             job["done"] = True

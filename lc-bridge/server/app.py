@@ -1362,9 +1362,10 @@ class AppServer:
         job_rec = {"id": req_id, "conv_id": cid, "events": [], "done": False, "created_at": time.time()}
         self.job_states[req_id] = job_rec
         self.active_conv_jobs[cid] = req_id
-        # Prune finished jobs older than 30 min
+        # 保留已完成任务 90 分钟，覆盖断线重连窗口（40 分钟）+ 余量。
+        # 客户端刷新/重连靠 /api/chat/job 按 offset 续读，清理太早会拿不到结果。
         now_t = time.time()
-        for jk in [k for k, v in self.job_states.items() if v.get("done") and now_t - v.get("created_at", 0) > 1800]:
+        for jk in [k for k, v in self.job_states.items() if v.get("done") and now_t - v.get("created_at", 0) > 5400]:
             self.job_states.pop(jk, None)
 
         async def emit_event(ev: dict) -> None:
@@ -1446,15 +1447,29 @@ class AppServer:
                     t = ev.get("type")
                     if t == "_ws_disconnected":
                         await emit_event({"type": "status", "text": "桥接断线重连中，本地任务仍在继续…"})
-                        # Wait up to 120s for bridge reconnect
+                        # 断线不立刻判死：桥接侧的 worker 线程仍在跑，事件也都存在
+                        # job["events"] 里，重连后可以用 job_replay 按 offset 补齐。
+                        # 这里把等待窗口放宽到 40 分钟，并周期性提示，避免"网络抖动
+                        # 几秒就白跑一轮十几分钟的任务"。只有在窗口内始终没重连、
+                        # 且桥接确实没回来时才放弃。
+                        RECONNECT_WINDOW = 40 * 60.0
                         reconnected = False
-                        deadline = time.time() + 120.0
+                        deadline = time.time() + RECONNECT_WINDOW
+                        last_notice = time.time()
                         while time.time() < deadline:
                             rem = max(0.5, deadline - time.time())
                             try:
-                                ev2 = await asyncio.wait_for(q.get(), timeout=rem)
+                                ev2 = await asyncio.wait_for(q.get(), timeout=min(rem, 30.0))
                             except asyncio.TimeoutError:
-                                break
+                                # 周期性提醒用户：任务没死，只是通道断了
+                                if time.time() - last_notice >= 60:
+                                    last_notice = time.time()
+                                    waited = int(RECONNECT_WINDOW - (deadline - time.time()))
+                                    await emit_event({
+                                        "type": "status",
+                                        "text": f"桥接仍在重连中（已 {waited}s），本机任务继续运行，结果会在重连后补齐…",
+                                    })
+                                continue
                             if ev2.get("type") == "_ws_reconnected":
                                 reconnected = True
                                 await emit_event({"type": "status", "text": "桥接已重连，正在同步进度…"})
@@ -1468,9 +1483,11 @@ class AppServer:
                                 reconnected = True
                                 break
                         if not reconnected:
-                            error_msg = "PC 桥接断线超时，但本机可能仍在运行"
+                            error_msg = "PC 桥接断线超过 40 分钟仍未恢复，本轮已中断；本机残留结果可在重连后从任务记录取回"
                             await emit_event({"type": "error", "error": error_msg})
                             break
+                        # 重连成功后，已通过 job_replay 补发的事件会走正常路径，
+                        # 这里不能 continue 跳过计数，交给主循环处理
                         continue
                     if t == "_ws_reconnected":
                         continue
@@ -1610,6 +1627,18 @@ class AppServer:
                             final_meta["sections"] = sections
                         await emit_event({"type": "done", "id": req_id, "meta": final_meta})
                         break
+                    elif t == "job_lost":
+                        # 桥接进程重启会导致其内存中的任务记录丢失。
+                        # 这里不清空已收到的内容：把已经产生的部分落库，
+                        # 并告诉用户"到哪一步为止是真实完成的"，而不是让人以为全丢了。
+                        lost_reason = str(ev.get("reason") or "桥接重启导致任务记录丢失")
+                        error_msg = (
+                            f"{lost_reason}。已保留断线前收到的进度，"
+                            f"如需完整结果请重新发送该请求。"
+                        )
+                        await emit_event({"type": "status", "text": "桥接已重启，正在保存已收到的进度…"})
+                        await emit_event({"type": "error", "error": error_msg})
+                        break
                     elif t == "error":
                         error_msg = str(ev.get("error") or "未知错误")
                         await emit_event(ev)
@@ -1621,10 +1650,14 @@ class AppServer:
                 error_msg = str(exc)
                 await emit_event({"type": "error", "error": error_msg})
             finally:
-                # 如果这一轮是因为超时/异常/前端放弃而中断的，必须显式通知桥接停止。
-                # 否则桥接的 worker 线程会继续跑满 50 轮工具循环，白烧 GPU 和磁盘，
-                # 而且下一次请求会和它抢同一个模型实例，表现为"越用越慢/莫名卡住"。
-                if error_msg and self.hub.online:
+                # 只在"确实需要中止本机推理"的中断场景发取消：
+                #   - 推理超时（模型卡住）
+                #   - 异常（请求本身坏了）
+                #   - 用户主动取消（由 /api/chat/cancel 单独处理）
+                # 断线场景不发：断线时桥接通常不在线，本机任务应当继续跑完并保存，
+                # 重连后仍可取回结果；此时发取消会白费已经跑出的进展。
+                need_cancel = bool(error_msg) and "断线" not in error_msg
+                if need_cancel and self.hub.online:
                     try:
                         await self.hub.send_json({"type": "chat_cancel", "id": req_id})
                     except Exception:

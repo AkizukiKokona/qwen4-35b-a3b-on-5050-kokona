@@ -238,6 +238,37 @@ def resolve_ws_path(workspace: str, rel_or_abs: str, allow_outside: bool, extra_
     return target
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """终止整个进程树（Windows 用 taskkill /T，其它平台先 killpg 再兜底）。
+
+    subprocess.run(timeout=) 只终止直接子进程；PowerShell 命令里的管道/子进程
+    会留下孤儿并继续持有 stdout 管道，父进程读管道就永远阻塞。
+    """
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        else:
+            import os as _os
+            import signal as _signal
+            try:
+                _os.killpg(_os.getpgid(proc.pid), _signal.SIGKILL)
+            except Exception:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    finally:
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
+
 def execute_agent_tool(fn_name: str, args: dict, workspace: str, allow_outside: bool, extra_workspaces: list[str] | None = None) -> tuple[str, bool]:
     try:
         if fn_name == "list_dir":
@@ -307,24 +338,42 @@ def execute_agent_tool(fn_name: str, args: dict, workspace: str, allow_outside: 
             if not cwd.is_dir():
                 return f"执行目录不存在: {cwd}", True
             shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
-            res = subprocess.run(
+            # 用 Popen 而非 subprocess.run：run() 超时只 kill 直接子进程，
+            # 管道里残留的子孙进程仍持有 stdout，导致父进程读管道永久阻塞
+            # （实测会留下孤儿 pwsh），表现为工具卡在 running 且永不返回。
+            proc = subprocess.Popen(
                 [shell_exe, "-NoProfile", "-NonInteractive", "-Command", command],
                 cwd=str(cwd),
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=60,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
             )
-            out_parts = [f"[退出码: {res.returncode}]"]
-            if res.stdout.strip():
-                out_parts.append(res.stdout.strip())
-            if res.stderr.strip():
-                out_parts.append("[STDERR]\n" + res.stderr.strip())
+            try:
+                stdout, stderr = proc.communicate(timeout=120)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired:
+                _kill_process_tree(proc)
+                try:
+                    stdout, stderr = proc.communicate(timeout=5)
+                except Exception:
+                    stdout, stderr = "", ""
+                return (
+                    f"命令执行超时（120s）已被终止，可能产生残留进程。命令: {command[:200]}",
+                    True,
+                )
+            out_parts = [f"[退出码: {returncode}]"]
+            if (stdout or "").strip():
+                out_parts.append(stdout.strip())
+            if (stderr or "").strip():
+                out_parts.append("[STDERR]\n" + stderr.strip())
             joined = "\n".join(out_parts)
             if len(joined) > 16384:
                 joined = joined[:16384] + "\n... (输出已截断至 16KB)"
-            return joined, res.returncode != 0
+            return joined, returncode != 0
 
         return f"未知工具: {fn_name}", True
     except Exception as exc:
@@ -571,6 +620,36 @@ class WsClient:
                 payload[i] ^= mask[i & 3]
         return opcode, bytes(payload)
 
+    def _run_tool_with_heartbeat(self, fn_name, parsed_args, workspace, allow_outside,
+                                 extra_workspaces, main_loop, q, req_id):
+        """执行工具，同时每 20s 发一次心跳。
+
+        服务端等待"下一个事件"的阈值是 600s。像 Get-ChildItem -Recurse 这类
+        慢命令一旦跑上十几分钟，期间没有任何事件，服务端就会判"推理超时"，
+        前端表现为长时间无响应后报错。这里把心跳与执行解耦，保证任务可见。
+        """
+        done = threading.Event()
+        started = time.monotonic()
+
+        def beat():
+            while not done.wait(20.0):
+                elapsed = int(time.monotonic() - started)
+                main_loop.call_soon_threadsafe(
+                    q.put_nowait,
+                    {
+                        "type": "status",
+                        "id": req_id,
+                        "text": f"{fn_name} 执行中… 已 {elapsed}s",
+                    },
+                )
+
+        th = threading.Thread(target=beat, daemon=True)
+        th.start()
+        try:
+            return execute_agent_tool(fn_name, parsed_args, workspace, allow_outside, extra_workspaces)
+        finally:
+            done.set()
+
     async def handle_message(self, msg: dict) -> None:
         t = msg.get("type")
         req_id = msg.get("id")
@@ -715,14 +794,21 @@ class WsClient:
                 ctx_limit = 131072 if "128K" in model_name else (65536 if "64K" in model_name else 32768)
 
                 def est_tokens(msgs_list: list[dict]) -> int:
-                    ch = 0
+                    # 分开估算：中文内容按 2.8 字符/token，工具输出多为 ASCII 路径与
+                    # 表格，实际 token 密度接近 3.2；统一按 2.8 会低估工具结果体积。
+                    text_ch = 0
+                    tool_ch = 0
                     for mm in msgs_list:
                         if not isinstance(mm, dict):
                             continue
-                        ch += len(str(mm.get("content") or ""))
+                        c_len = len(str(mm.get("content") or ""))
+                        if mm.get("role") == "tool":
+                            tool_ch += c_len
+                        else:
+                            text_ch += c_len
                         if mm.get("tool_calls"):
-                            ch += len(json.dumps(mm["tool_calls"], ensure_ascii=False))
-                    return int(ch / 2.8) + 800
+                            text_ch += len(json.dumps(mm["tool_calls"], ensure_ascii=False))
+                    return int(text_ch / 2.8 + tool_ch / 3.2) + 800
 
                 def compact_old_tools(msgs_list: list[dict], keep_recent_tools: int = 2) -> None:
                     tool_indices = [idx for idx, mm in enumerate(msgs_list) if isinstance(mm, dict) and mm.get("role") == "tool"]
@@ -839,6 +925,14 @@ class WsClient:
                     if not self.ctrl.active_chats.get(req_id, False):
                         break
                     if _round >= 1:
+                        # 每轮开头先发心跳，让服务端知道任务还活着。
+                        # 服务端是"等下一个事件最多 600s"，多轮工具循环里若某轮
+                        # 推理很久没有输出，会被误判成"推理超时"。
+                        main_loop.call_soon_threadsafe(
+                            q.put_nowait,
+                            {"type": "status", "id": req_id,
+                             "text": f"正在继续处理（第 {_round + 1} 轮工具循环）…"},
+                        )
                         compact_old_tools(messages, keep_recent_tools=2)
                         if max(last_ctx_tokens, est_tokens(messages)) > int(ctx_limit * 0.82):
                             main_loop.call_soon_threadsafe(
@@ -1182,7 +1276,12 @@ class WsClient:
                                                 q.put_nowait,
                                                 {"type": "status", "id": req_id, "text": f"正在调用 {fn_name}…"},
                                             )
-                                            tool_text, is_err = execute_agent_tool(fn_name, parsed_args, workspace, allow_outside, extra_workspaces)
+                                            # 长时间工具（大目录遍历、慢命令）执行期间
+                                            # 必须持续冒泡，否则服务端 600s 静默后会判超时。
+                                            tool_text, is_err = self._run_tool_with_heartbeat(
+                                                fn_name, parsed_args, workspace, allow_outside,
+                                                extra_workspaces, main_loop, q, req_id,
+                                            )
                                 else:
                                     # MCP 工具（web_search / web_fetch）：HTTP 200 也可能是
                                     # 带 error 的失败体，必须按内容判成败，不能一律当成功。
@@ -1212,7 +1311,17 @@ class WsClient:
                                 q.put_nowait,
                                 {"type": "tool_end", "id": req_id, "tool_call_id": tc["id"], "result": tool_text, "error": is_err, "ended_at": int(time.time() * 1000)},
                             )
-                            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_text})
+                            # 工具结果进上下文前先限长：单条最多 8K 字符（约 2.8K tokens），
+                            # 避免一次 list_dir / run_command 就把 32K 窗口吃掉大半。
+                            # 完整结果仍通过 tool_end 发给 WebUI 展示，只是不整段回灌给模型。
+                            TOOL_RESULT_MAX = 8000
+                            ctx_tool_text = tool_text
+                            if len(ctx_tool_text) > TOOL_RESULT_MAX:
+                                ctx_tool_text = (
+                                    ctx_tool_text[:TOOL_RESULT_MAX]
+                                    + f"\n... [工具输出过长已截断：原始 {len(tool_text)} 字符，仅前 {TOOL_RESULT_MAX} 字符进入上下文]"
+                                )
+                            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": ctx_tool_text})
                         if _round == 48:
                             messages.append({"role": "user", "content": "已达到连续工具调用上限，请停止调用工具，直接根据已有检索结果给出最终回答。"})
                         continue

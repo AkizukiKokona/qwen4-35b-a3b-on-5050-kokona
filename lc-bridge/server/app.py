@@ -1256,10 +1256,25 @@ class AppServer:
         used_chars = 0
         for r_role, r_content, r_meta in reversed(history_rows):
             c_len = len(r_content or "")
-            if trimmed_history and used_chars + c_len > char_budget:
+            # 关键：历史工具结果（meta.sections 里的 args/result）同样会进上下文，
+            # 以前只按 content 字符数裁剪，工具结果一个字节都没算，导致一个 Agent
+            # 会话能注入几十万字符（实测 573K ≈ 21 万 tokens）到 32K 窗口，
+            # llama-server 反复截断重算、长时间无输出，最终触发"推理超时"。
+            tool_chars = 0
+            m_obj_len = None
+            try:
+                m_obj_len = json.loads(r_meta or "{}")
+            except Exception:
+                m_obj_len = None
+            if isinstance(m_obj_len, dict):
+                for sec in (m_obj_len.get("sections") or []):
+                    if isinstance(sec, dict) and sec.get("type") == "tool_call":
+                        tool_chars += len(str(sec.get("args") or "")) + len(str(sec.get("result") or ""))
+            turn_chars = c_len + tool_chars
+            if trimmed_history and used_chars + turn_chars > char_budget:
                 break
             trimmed_history.append((r_role, r_content, r_meta))
-            used_chars += c_len
+            used_chars += turn_chars
             if '"compacted": true' in (r_meta or "").lower() or '"compacted":true' in (r_meta or "").lower():
                 break
         trimmed_history.reverse()
@@ -1402,6 +1417,9 @@ class AppServer:
                     }
                 )
                 while True:
+                    # Agent 多轮工具循环（最多 50 轮）总时长可以远超 10 分钟，
+                    # 固定 600s 的"下一事件"等待会把正常长任务判成超时。
+                    # 改为：只要还有事件持续到来就一直等，仅在"完全静默"超过阈值时才判失败。
                     ev = await asyncio.wait_for(q.get(), timeout=600.0)
                     t = ev.get("type")
                     if t == "_ws_disconnected":

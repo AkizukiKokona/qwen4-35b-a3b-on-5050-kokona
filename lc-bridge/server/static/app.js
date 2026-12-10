@@ -2978,7 +2978,11 @@
     if (state.autoScroll) box.scrollTop = box.scrollHeight;
 
     let tStart = performance.now();
+    // tFirstToken 只表示"首个真正正文/推理 token 到达"，绝不能被工具调用阶段污染。
+    // 以前 tool_delta / gen_tick 也会设置它，工具执行几十秒后 live_tps 会被
+    // 算成接近 0。工具阶段用独立的 toolRunning 标记，不进入生成速度计算。
     let tFirstToken = null;
+    let toolRunning = false;
     let deltaChunks = 0;
     let hasServerTimings = false;
     assistantMsg._onConfirmResume = (pausedMs) => {
@@ -3006,13 +3010,17 @@
       if (!state.streaming || assistantMsg._confirmPausedAt) return;
       assistantRow.syncToolTimers();
       const elapsedMs = performance.now() - tStart;
-      if (tFirstToken === null) {
+      // 工具执行/等待期间不算生成速度：这段时间模型没有在产出正文 token，
+      // 把它算进 genMs 会严重拉低 tok/s。
+      if (toolRunning || tFirstToken === null) {
         if (baseStatusText) {
           const secStr = (elapsedMs / 1000).toFixed(1);
           assistantRow.setStatus(`${baseStatusText.replace(/…$/, "")} · ${secStr}s…`);
         }
-        assistantMsg.meta = { ...assistantMsg.meta, live_ms: elapsedMs };
-        assistantRow.syncTelemetry(assistantMsg.meta);
+        if (tFirstToken === null) {
+          assistantMsg.meta = { ...assistantMsg.meta, live_ms: elapsedMs };
+          assistantRow.syncTelemetry(assistantMsg.meta);
+        }
         return;
       }
       if (!hasServerTimings) {
@@ -3078,18 +3086,9 @@
         assistantRow.updateContent();
         if (state.autoScroll) box.scrollTop = box.scrollHeight;
       } else if (ev.type === "gen_tick") {
-        if (tFirstToken === null) tFirstToken = performance.now();
-        deltaChunks += 1;
-        if (!hasServerTimings) {
-          const genMs = Math.max(50, performance.now() - tFirstToken);
-          assistantMsg.meta = {
-            ...assistantMsg.meta,
-            live_tok: deltaChunks,
-            live_ms: genMs,
-            live_tps: (deltaChunks / (genMs / 1000)).toFixed(2),
-          };
-          assistantRow.syncTelemetry(assistantMsg.meta);
-        }
+        // gen_tick 表示模型在生成工具调用参数，不是正文 token。
+        // 不计入 deltaChunks、也不设置 tFirstToken，否则工具轮会把生成速度算歪。
+        // 服务端 timings 事件里仍带真实 predicted_n，最终值不受影响。
       } else if (ev.type === "skill_inject") {
         assistantMsg.sections.push({
           type: "skill",
@@ -3129,7 +3128,8 @@
         assistantRow.updateContent();
         if (state.autoScroll) box.scrollTop = box.scrollHeight;
       } else if (ev.type === "tool_delta") {
-        if (tFirstToken === null) tFirstToken = performance.now();
+        // 工具调用参数生成阶段：标记 toolRunning，不碰 tFirstToken / deltaChunks
+        toolRunning = true;
         const tcId = ev.tool_call_id || "";
         let idx = -1;
         for (let i = assistantMsg.sections.length - 1; i >= 0; i--) {
@@ -3159,6 +3159,7 @@
         if (!assistantMsg._manualExpanded[idx]) assistantMsg._expanded[idx] = true;
         scheduleRender();
       } else if (ev.type === "tool_start") {
+        toolRunning = true;
         if (!assistantMsg._thinkStart) assistantMsg._thinkStart = Date.now();
         assistantMsg._thinkEnd = null;
         const tcId = ev.tool_call_id || "";
@@ -3205,6 +3206,15 @@
             }
             break;
           }
+        }
+        // 工具执行结束：清除工具标记，并把首 token 时间重置，
+        // 让工具之后的新一轮正文从"真正开始输出"重新计时。
+        const anyPending = assistantMsg.sections.some(
+          (s) => s.type === "tool_call" && s.pending
+        );
+        if (!anyPending) {
+          toolRunning = false;
+          tFirstToken = null;
         }
         assistantRow.updateContent();
         if (state.autoScroll) box.scrollTop = box.scrollHeight;

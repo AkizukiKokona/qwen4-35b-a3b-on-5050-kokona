@@ -3288,13 +3288,26 @@
       assistantRow,
       handleStreamEvent,
       cleanup,
+      // 不发"未收到模型响应"的兜底错误：用于 409 接管等主动放弃本流的场景
+      cleanupQuiet: () => {
+        clearInterval(liveTicker);
+        if (state.currentConvId) state.runningConvIds.delete(state.currentConvId);
+        state.streaming = false;
+        state.currentReqId = null;
+        if ($("attach-btn")) $("attach-btn").disabled = false;
+        sBtn.classList.remove("is-stop");
+        sBtn.title = "发送";
+        sBtn.innerHTML = ICON_SEND;
+        syncTopWarning();
+        updateContextGauge();
+      },
       isDone: () => streamDone,
       setDone: () => { streamDone = true; },
       setStatus: (t) => { baseStatusText = t; assistantRow.setStatus(t); },
     };
   }
 
-  async function attachToRunningJob(cid, jobId) {
+  async function attachToRunningJob(cid, jobId, startOffset = 0) {
     const box = $("messages");
     if (!box || state.streaming) return;
     const ac = new AbortController();
@@ -3304,9 +3317,18 @@
     renderConvList();
     const ctx = createLiveStreamContext(box);
     ctx.setStatus("正在恢复活跃任务进度…");
-    let seen = 0;
+    let seen = startOffset;
     try {
+      // 兜底：若后端任务卡死（done 永远为 false），不能无限轮询下去。
+      // 60 分钟无进展就放弃接管，并把状态交还给用户，避免页面一直转圈。
+      const attachDeadline = Date.now() + 60 * 60 * 1000;
+      let lastProgressAt = Date.now();
+      let lastSeen = -1;
       while (!ctx.isDone() && !ac.signal.aborted && state.currentConvId === cid) {
+        if (Date.now() > attachDeadline) {
+          ctx.setStatus("任务长时间无进展，已停止跟随；可稍后刷新查看结果");
+          break;
+        }
         try {
           const jr = await api(`/api/chat/job/${jobId}?offset=${seen}`);
           if (Array.isArray(jr.events)) {
@@ -3317,6 +3339,14 @@
           }
           if (jr.done) {
             ctx.setDone();
+            break;
+          }
+          // 30 分钟完全没有任何新事件 -> 认为卡死，停止跟随
+          if (seen !== lastSeen) {
+            lastSeen = seen;
+            lastProgressAt = Date.now();
+          } else if (Date.now() - lastProgressAt > 30 * 60 * 1000) {
+            ctx.setStatus("长时间无新进展，已停止跟随");
             break;
           }
         } catch (err) {
@@ -3396,6 +3426,19 @@
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        // 409 = 单 slot 模型正忙。不再抛成通用错误，而是接管到已经在跑的任务，
+        // 让用户直接看到当前进度，而不是"失败"。
+        if (res.status === 409 && err.active_job_id) {
+          showNoticeToast("该对话已有任务在跑，正在接管进度…");
+          state.messages.pop();
+          if (box.lastElementChild) box.lastElementChild.remove();
+          ctx.cleanupQuiet && ctx.cleanupQuiet();
+          if (err.active_conv_id && err.active_conv_id !== state.currentConvId) {
+            await selectConversation(err.active_conv_id).catch(() => {});
+          }
+          await attachToRunningJob(err.active_conv_id || state.currentConvId, err.active_job_id);
+          return;
+        }
         throw new Error(err.error || `HTTP ${res.status}`);
       }
       let seenEvents = 0;

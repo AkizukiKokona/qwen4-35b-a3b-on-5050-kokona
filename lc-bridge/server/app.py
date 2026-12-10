@@ -1071,6 +1071,28 @@ class AppServer:
         data = json.loads(body.decode("utf-8") or "{}")
         cid = str(data.get("conv_id") or "")
         user_text = str(data.get("message") or "").strip()
+
+        # llama-server 是单 slot（-np 1）。同一会话若已有任务在跑（多标签页、
+        # 刷新后重试、双击发送），第二个请求会和第一个抢 slot，导致输出交错、
+        # 互相打断，最终表现为"跑到一半断掉"。这里直接拒绝并发。
+        if cid and self.active_conv_jobs.get(cid):
+            running_req = self.active_conv_jobs.get(cid)
+            await self._send_json(writer, 409, {
+                "error": "该对话已有任务正在运行，请等待完成或先停止当前任务",
+                "active_job_id": running_req,
+            })
+            return
+        # 全局也限制为单并发：本机只有一个模型 slot，多会话并行只会互相拖慢。
+        if self.active_conv_jobs:
+            busy_cid, busy_req = next(iter(self.active_conv_jobs.items()))
+            await self._send_json(writer, 409, {
+                "error": "模型正忙（单 slot 推理），请稍后再试",
+                "active_conv_id": busy_cid,
+                "active_job_id": busy_req,
+            })
+            return
+
+
         model = str(data.get("model") or "Kokona-Qwen4-32K")
         reasoning_effort = str(data.get("reasoning_effort") or "low")
         temperature = float(data.get("temperature", 0.7))
@@ -1536,13 +1558,26 @@ class AppServer:
                         await emit_event(ev)
                     elif t == "tool_end":
                         tc_id = ev.get("tool_call_id", "")
+                        # meta.sections 会整段写进 DB 并回传给浏览器（实测单条已到
+                        # 91 个 section / 310KB）。工具结果必须限长，否则 50 轮
+                        # 工具循环能让单条 meta 涨到数 MB，拖慢加载、撑大内存。
+                        STORE_RESULT_MAX = 20000
+                        raw_result = str(ev.get("result") or "")
+                        store_result = raw_result
+                        truncated_note = ""
+                        if len(raw_result) > STORE_RESULT_MAX:
+                            store_result = raw_result[:STORE_RESULT_MAX]
+                            truncated_note = f"\n... [结果过长，仅保留前 {STORE_RESULT_MAX} 字符，原始 {len(raw_result)} 字符]"
+                            store_result += truncated_note
                         for sec in reversed(sections):
                             if sec.get("type") == "tool_call" and sec.get("tool_call_id") == tc_id:
-                                sec["result"] = ev.get("result", "")
+                                sec["result"] = store_result
                                 sec["error"] = bool(ev.get("error", False))
                                 sec["ended_at"] = ev.get("ended_at")
                                 sec["status"] = "error" if sec["error"] else "done"
                                 sec["pending"] = False
+                                if truncated_note:
+                                    sec["result_truncated"] = True
                                 break
                         await emit_event(ev)
                     elif t == "delta":
@@ -1586,6 +1621,14 @@ class AppServer:
                 error_msg = str(exc)
                 await emit_event({"type": "error", "error": error_msg})
             finally:
+                # 如果这一轮是因为超时/异常/前端放弃而中断的，必须显式通知桥接停止。
+                # 否则桥接的 worker 线程会继续跑满 50 轮工具循环，白烧 GPU 和磁盘，
+                # 而且下一次请求会和它抢同一个模型实例，表现为"越用越慢/莫名卡住"。
+                if error_msg and self.hub.online:
+                    try:
+                        await self.hub.send_json({"type": "chat_cancel", "id": req_id})
+                    except Exception:
+                        pass
                 self.hub.stream_queues.pop(req_id, None)
                 if self.active_conv_jobs.get(cid) == req_id:
                     self.active_conv_jobs.pop(cid, None)
